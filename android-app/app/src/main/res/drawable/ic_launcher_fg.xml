@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Friendly Smart Spirit Chat Bubble -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,30 H74 C80.6,30 86,35.4 86,42 V62 C86,68.6 80.6,74 74,74 H48 L35,83.5 C33.5,84.6 31.5,83.5 31.5,81.6 V73.6 C25.9,72.4 22,67.6 22,62 V42 C22,35.4 27.4,30 34,30 Z" />
+
+    <!-- Expressive Voice Soundwave Bars inside Bubble -->
+    <path
+        android:strokeColor="#2563EB"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:pathData="M39,47 V57" />
+    <path
+        android:strokeColor="#0891B2"
+        android:strokeWidth="5.4"
+        android:strokeLineCap="round"
+        android:pathData="M50,40 V64" />
+    <path
+        android:strokeColor="#0D9488"
+        android:strokeWidth="5.2"
+        android:strokeLineCap="round"
+        android:pathData="M61,44 V60" />
+
+    <!-- Warm Intelligence Spark Dot -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M72.5,41 A4.5,4.5 0 1,1 72.4,41 Z" />
+    <path
+        android:strokeColor="#10B981"
+        android:strokeWidth="4.8"
+        android:strokeLineCap="round"
+        android:pathData="M72.5,52 V59" />
+</vector>

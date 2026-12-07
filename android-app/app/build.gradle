@@ -1,0 +1,79 @@
+plugins {
+    id 'com.android.application'
+}
+
+def ksFile = file(System.getenv("XIAOLING_KEYSTORE_FILE") ?: "../keystore/release.jks")
+def ksPass = System.getenv("XIAOLING_KEYSTORE_PASS") ?: ""
+def ksAlias = System.getenv("XIAOLING_KEY_ALIAS") ?: "xiaoling"
+def hasCustomReleaseKey = ksFile.exists() && ksPass.trim() != ""
+
+android {
+    namespace 'com.musegrok.localnode'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId "com.musegrok.localnode"
+        minSdk 26
+        targetSdk 36
+        versionCode 700
+        versionName "7.0.0"
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    signingConfigs {
+        release {
+            if (hasCustomReleaseKey) {
+                storeFile ksFile
+                storePassword ksPass
+                keyAlias ksAlias
+                keyPassword ksPass
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            // Automatically falls back to debug signing when no custom release.jks is provided,
+            // so open-source developers can build an installable APK out of the box.
+            signingConfig hasCustomReleaseKey ? signingConfigs.release : signingConfigs.debug
+            minifyEnabled false
+            shrinkResources false
+            debuggable false
+        }
+    }
+
+    androidResources {
+        noCompress 'onnx', 'txt'
+        ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:<dir>_*:!CVS:!thumbs.db:!picasa.ini:!*~:!test_*'
+    }
+
+    packaging {
+        resources {
+            excludes += [
+                '**/test_*.wav',
+                'assets/asr/test_*.wav',
+                'META-INF/*.kotlin_module',
+                'META-INF/versions/**',
+                'kotlin/**/*.kotlin_builtins'
+            ]
+        }
+        jniLibs {
+            useLegacyPackaging = true
+            pickFirsts += ['**/*.so']
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation fileTree(dir: 'libs', include: ['*.jar'])
+}

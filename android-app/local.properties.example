@@ -1,0 +1,5 @@
+# Copy this file to local.properties or set ANDROID_HOME / ANDROID_SDK_ROOT in your environment.
+# macOS example:
+# sdk.dir=/Users/yourname/Library/Android/sdk
+# Linux example:
+# sdk.dir=/home/yourname/Android/Sdk
