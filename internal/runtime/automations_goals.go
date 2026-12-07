@@ -468,24 +468,33 @@ func (e *Engine) GenerateGoalReview(ctx context.Context, workspaceID, goalID, pe
 		if g.ID != goalID {
 			continue
 		}
-		if g.Status != "active" {
-			return &g, fmt.Errorf("%w: goal is %s (reviews only run for active goals)", store.ErrInvalidInput, g.Status)
+		if g.Status != "active" && g.Status != "completed" {
+			return &g, fmt.Errorf("%w: 当前目标处于 %s 状态，暂无需生成周度复盘", store.ErrInvalidInput, g.Status)
 		}
 		verifiedCnt := 0
-		var nextSteps, blockers []string
+		var nextSteps, blockers, pendingTitles []string
 		for _, m := range g.Milestones {
-			if m.State == "verified" {
+			if m.State == "verified" || m.State == "completed" {
 				verifiedCnt++
 			} else {
 				nextSteps = append(nextSteps, "推进里程碑："+m.Title)
+				pendingTitles = append(pendingTitles, m.Title)
 			}
 		}
-		if g.WeeklySpent >= g.WeeklyBudget*0.9 {
+		if g.WeeklyBudget > 0 && g.WeeklySpent >= g.WeeklyBudget*0.9 {
 			blockers = append(blockers, "本周目标预算接近上限，建议审阅自动巡检频次")
+		}
+		var summaryTxt string
+		if len(g.Milestones) > 0 && verifiedCnt == len(g.Milestones) {
+			summaryTxt = fmt.Sprintf("🎉 目标已圆满达成：全部 %d/%d 个里程碑均已勾选完成（总进度 100%%），累计消耗预算 $%.2f / $%.2f。可将执行经验归档或提炼为复用模板。", verifiedCnt, len(g.Milestones), g.WeeklySpent, g.WeeklyBudget)
+		} else if len(pendingTitles) > 0 {
+			summaryTxt = fmt.Sprintf("📊 阶段推进复盘：已完成 %d/%d 个里程碑（总进度 %d%%），预算消耗 $%.2f / $%.2f。下一步优先推进「%s」。", verifiedCnt, len(g.Milestones), g.ProgressPct, g.WeeklySpent, g.WeeklyBudget, pendingTitles[0])
+		} else {
+			summaryTxt = fmt.Sprintf("📊 阶段推进复盘：已完成 %d/%d 个里程碑（总进度 %d%%），预算消耗 $%.2f / $%.2f。", verifiedCnt, len(g.Milestones), g.ProgressPct, g.WeeklySpent, g.WeeklyBudget)
 		}
 		rev := store.GoalReviewEntry{
 			Period:        nonEmptyStrRT(period, "weekly"),
-			Summary:       fmt.Sprintf("已核验完成 %d/%d 个里程碑（当前总进度 %d%%），累计消耗预算 %.2f / %.2f。", verifiedCnt, len(g.Milestones), g.ProgressPct, g.WeeklySpent, g.WeeklyBudget),
+			Summary:       summaryTxt,
 			ProgressDelta: g.ProgressPct,
 			Blockers:      blockers,
 			NextSteps:     nextSteps,
