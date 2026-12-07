@@ -222,9 +222,10 @@ func (c *Console) registerV1Routes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/memories/export", c.handleV1MemoriesExport)
 	mux.HandleFunc("/api/v1/memories/", c.handleV1MemoryByID)
 
-	// Long-Term Goals, IANA Timezone Automations, Versioned Skills & 12 Scene Templates
+	// Long-Term Goals, Proactive Suggestions, IANA Timezone Automations, Versioned Skills & 12 Scene Templates
 	mux.HandleFunc("/api/v1/goals", c.handleV1Goals)
 	mux.HandleFunc("/api/v1/goals/", c.handleV1GoalByID)
+	mux.HandleFunc("/api/v1/suggestions/", c.handleV1SuggestionByID)
 	mux.HandleFunc("/api/v1/automations", c.handleV1Automations)
 	mux.HandleFunc("/api/v1/automations/", c.handleV1AutomationByID)
 	mux.HandleFunc("/api/v1/skills", c.handleV1Skills)
@@ -264,18 +265,25 @@ func (c *Console) handleV1Profile(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost || r.Method == http.MethodPatch {
 		var body struct {
-			Nickname        string                 `json:"nickname"`
-			DisplayName     string                 `json:"display_name"`
-			Timezone        string                 `json:"timezone"`
-			Language        string                 `json:"language"`
-			QuietEnabled    *bool                  `json:"quiet_enabled"`
-			QuietHoursStart string                 `json:"quiet_hours_start"`
-			QuietHoursEnd   string                 `json:"quiet_hours_end"`
-			BlockedTopics   []string               `json:"blocked_topics"`
+			Nickname        string   `json:"nickname"`
+			DisplayName     string   `json:"display_name"`
+			Timezone        string   `json:"timezone"`
+			Language        string   `json:"language"`
+			QuietEnabled    *bool    `json:"quiet_enabled"`
+			DNDEnabled      *bool    `json:"dnd_enabled"`
+			QuietHoursStart string   `json:"quiet_hours_start"`
+			QuietHoursEnd   string   `json:"quiet_hours_end"`
+			BlockedTopics   []string `json:"blocked_topics"`
 			Privacy         *struct {
-				AllowTraining  bool `json:"allow_training"`
-				AllowTelemetry bool `json:"allow_telemetry"`
-				AllowProactive bool `json:"allow_proactive"`
+				AllowTraining         *bool    `json:"allow_training"`
+				AllowModelTraining    *bool    `json:"allow_model_training"`
+				AllowTelemetry        *bool    `json:"allow_telemetry"`
+				AllowProactive        *bool    `json:"allow_proactive"`
+				AllowProactiveService *bool    `json:"allow_proactive_service"`
+				DNDEnabled            *bool    `json:"dnd_enabled"`
+				QuietHoursStart       string   `json:"quiet_hours_start"`
+				QuietHoursEnd         string   `json:"quiet_hours_end"`
+				BlockedTopics         []string `json:"blocked_topics"`
 			} `json:"privacy"`
 		}
 		if err := decodeBodyLimit(r, &body, 128*1024); err != nil {
@@ -296,23 +304,59 @@ func (c *Console) handleV1Profile(w http.ResponseWriter, r *http.Request) {
 		if body.Language != "" {
 			cur.Language = body.Language
 		}
+		privChanged := false
 		if body.QuietEnabled != nil {
 			cur.Privacy.DNDEnabled = *body.QuietEnabled
+			privChanged = true
+		}
+		if body.DNDEnabled != nil {
+			cur.Privacy.DNDEnabled = *body.DNDEnabled
+			privChanged = true
 		}
 		if body.QuietHoursStart != "" {
 			cur.Privacy.QuietHoursStart = body.QuietHoursStart
+			privChanged = true
 		}
 		if body.QuietHoursEnd != "" {
 			cur.Privacy.QuietHoursEnd = body.QuietHoursEnd
+			privChanged = true
 		}
 		if body.BlockedTopics != nil {
 			cur.Privacy.BlockedTopics = body.BlockedTopics
+			privChanged = true
 		}
 		if body.Privacy != nil {
-			cur.Privacy.AllowModelTraining = body.Privacy.AllowTraining
-			cur.Privacy.AllowTelemetry = body.Privacy.AllowTelemetry
-			cur.Privacy.AllowProactiveService = body.Privacy.AllowProactive
-			_, _ = c.store.UpdatePrivacySettings(cur.Privacy)
+			privChanged = true
+			if body.Privacy.AllowModelTraining != nil {
+				cur.Privacy.AllowModelTraining = *body.Privacy.AllowModelTraining
+			} else if body.Privacy.AllowTraining != nil {
+				cur.Privacy.AllowModelTraining = *body.Privacy.AllowTraining
+			}
+			if body.Privacy.AllowTelemetry != nil {
+				cur.Privacy.AllowTelemetry = *body.Privacy.AllowTelemetry
+			}
+			if body.Privacy.AllowProactiveService != nil {
+				cur.Privacy.AllowProactiveService = *body.Privacy.AllowProactiveService
+			} else if body.Privacy.AllowProactive != nil {
+				cur.Privacy.AllowProactiveService = *body.Privacy.AllowProactive
+			}
+			if body.Privacy.DNDEnabled != nil {
+				cur.Privacy.DNDEnabled = *body.Privacy.DNDEnabled
+			}
+			if body.Privacy.QuietHoursStart != "" {
+				cur.Privacy.QuietHoursStart = body.Privacy.QuietHoursStart
+			}
+			if body.Privacy.QuietHoursEnd != "" {
+				cur.Privacy.QuietHoursEnd = body.Privacy.QuietHoursEnd
+			}
+			if body.Privacy.BlockedTopics != nil {
+				cur.Privacy.BlockedTopics = body.Privacy.BlockedTopics
+			}
+		}
+		if privChanged {
+			if savedPriv, pErr := c.store.UpdatePrivacySettings(cur.Privacy); pErr == nil {
+				cur.Privacy = savedPriv
+			}
 		}
 		updated, impacts, err := c.store.UpdateProfileAndTimezone(cur)
 		if err != nil {
@@ -326,6 +370,7 @@ func (c *Console) handleV1Profile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, r, http.StatusOK, map[string]any{
 			"ok":             true,
 			"profile":        updated,
+			"privacy":        updated.Privacy,
 			"nickname":       nonEmptyV1(updated.PreferredAddress, updated.DisplayName),
 			"timezone":       updated.Timezone,
 			"impacts":        impacts,
@@ -512,6 +557,14 @@ func (c *Console) handleV1Today(w http.ResponseWriter, r *http.Request) {
 			"unconfirmed": strings.Contains(td, "待确认"),
 		})
 	}
+	activeRunsOut := make([]map[string]any, 0, len(dash.ActiveRuns))
+	for _, ar := range dash.ActiveRuns {
+		activeRunsOut = append(activeRunsOut, c.decorateRunWithArtifacts(wsID, ar))
+	}
+	attentionRunsOut := make([]map[string]any, 0, len(dash.AttentionRuns))
+	for _, ar := range dash.AttentionRuns {
+		attentionRunsOut = append(attentionRunsOut, c.decorateRunWithArtifacts(wsID, ar))
+	}
 	writeJSON(w, r, http.StatusOK, map[string]any{
 		"workspace_id":       dash.WorkspaceID,
 		"emergency_stopped":  dash.EmergencyStopped || (c.policyEngine != nil && c.policyEngine.GetKillSwitchStatus().Active),
@@ -528,8 +581,8 @@ func (c *Console) handleV1Today(w http.ResponseWriter, r *http.Request) {
 			"missing_sources":  dash.Briefing.MissingSources,
 			"sources":          dash.Briefing.Sources,
 		},
-		"active_runs":          dash.ActiveRuns,
-		"attention_runs":       dash.AttentionRuns,
+		"active_runs":          activeRunsOut,
+		"attention_runs":       attentionRunsOut,
 		"suggestions":          dash.Suggestions,
 		"active_goals":         dash.ActiveGoals,
 		"active_journey":       dash.ActiveJourney,
@@ -538,6 +591,7 @@ func (c *Console) handleV1Today(w http.ResponseWriter, r *http.Request) {
 			"nickname":  nonEmptyV1(prof.PreferredAddress, prof.DisplayName, "机主"),
 			"timezone":  nonEmptyV1(prof.Timezone, "Asia/Shanghai"),
 			"onboarded": prof.OnboardingCompleted,
+			"privacy":   prof.Privacy,
 		},
 	})
 }
@@ -1715,16 +1769,19 @@ func (c *Console) handleV1Agents(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		var body struct {
 			Name          string   `json:"name"`
+			Title         string   `json:"title"`
 			Role          string   `json:"role"`
 			SystemPrompt  string   `json:"system_prompt"`
+			Responsibility string  `json:"responsibility"`
 			ToolAllowlist []string `json:"tool_allowlist"`
 		}
 		_ = decodeBodyLimit(r, &body, 64*1024)
+		nm := nonEmptyV1(body.Name, body.Title)
 		created, err := c.store.UpsertCustomAgent(store.AgentRoleSpec{
 			WorkspaceID:    wsID,
-			Name:           body.Name,
-			Title:          body.Name,
-			Responsibility: body.SystemPrompt,
+			Name:           nm,
+			Title:          nonEmptyV1(body.Title, nm),
+			Responsibility: nonEmptyV1(body.Responsibility, body.SystemPrompt, "自定义数字专员"),
 			Enabled:        true,
 			ToolAllowlist:  body.ToolAllowlist,
 		})
@@ -2223,35 +2280,81 @@ func (c *Console) handleV1GoalByID(w http.ResponseWriter, r *http.Request) {
 		}
 		latestRev := ""
 		if len(goal.Reviews) > 0 {
-			latestRev = goal.Reviews[len(goal.Reviews)-1].Summary
+			latestRev = goal.Reviews[0].Summary
 		}
 		writeJSON(w, r, http.StatusOK, map[string]any{"ok": true, "goal": goal, "latest_review": latestRev})
 		return
 	}
+	if r.Method == http.MethodDelete {
+		if err := c.store.DeleteLongTermGoal(wsID, goalID); err != nil {
+			c.mapAndWriteErr(w, r, err)
+			return
+		}
+		writeJSON(w, r, http.StatusOK, map[string]any{"ok": true, "deleted": goalID})
+		return
+	}
 	if r.Method == http.MethodPatch {
 		var body struct {
-			MilestoneIndex int    `json:"milestone_index"`
+			MilestoneIndex *int   `json:"milestone_index"`
+			MilestoneID    string `json:"milestone_id"`
 			Status         string `json:"status"`
+			State          string `json:"state"`
 		}
-		_ = decodeBodyLimit(r, &body, 32*1024)
+		if err := decodeBodyLimit(r, &body, 32*1024); err != nil {
+			c.mapAndWriteErr(w, r, err)
+			return
+		}
+		rawSt := strings.ToLower(strings.TrimSpace(nonEmptyV1(body.State, body.Status)))
+		switch rawSt {
+		case "completed", "verified", "done", "checked", "true":
+			rawSt = "verified"
+		case "pending", "todo", "unchecked", "false":
+			rawSt = "pending"
+		}
 		goals, _ := c.store.ListLongTermGoals(wsID, "")
 		for _, g := range goals {
-			if g.ID == goalID && body.MilestoneIndex >= 0 && body.MilestoneIndex < len(g.Milestones) {
-				st := body.Status
-				if st == "completed" {
-					st = "verified"
-				}
-				updated, err := c.store.UpdateGoalMilestone(wsID, goalID, g.Milestones[body.MilestoneIndex].ID, st, "", "", "user_confirmed")
-				if err != nil {
-					c.mapAndWriteErr(w, r, err)
-					return
-				}
-				writeJSON(w, r, http.StatusOK, map[string]any{"ok": true, "goal": updated})
+			if g.ID != goalID {
+				continue
+			}
+			msID := strings.TrimSpace(body.MilestoneID)
+			if msID == "" && body.MilestoneIndex != nil && *body.MilestoneIndex >= 0 && *body.MilestoneIndex < len(g.Milestones) {
+				msID = g.Milestones[*body.MilestoneIndex].ID
+			}
+			if msID == "" {
+				writeV1Error(w, r, http.StatusBadRequest, "INVALID_MILESTONE", "Invalid milestone index or milestone_id", false, "")
 				return
 			}
+			updated, err := c.store.UpdateGoalMilestone(wsID, goalID, msID, rawSt, "", "", "user_confirmed")
+			if err != nil {
+				c.mapAndWriteErr(w, r, err)
+				return
+			}
+			writeJSON(w, r, http.StatusOK, map[string]any{"ok": true, "goal": updated})
+			return
 		}
 	}
 	w.WriteHeader(http.StatusNotFound)
+}
+
+func (c *Console) handleV1SuggestionByID(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	wsID := c.callerWorkspace(r)
+	rest := strings.TrimPrefix(r.URL.Path, "/api/v1/suggestions/")
+	sugID := strings.Split(strings.Trim(rest, "/"), "/")[0]
+	var body struct {
+		Decision string `json:"decision"`
+		RunID    string `json:"run_id"`
+	}
+	_ = decodeBodyLimit(r, &body, 32*1024)
+	updated, err := c.store.DecideSuggestion(wsID, sugID, nonEmptyV1(body.Decision, "dismiss"), body.RunID)
+	if err != nil {
+		c.mapAndWriteErr(w, r, err)
+		return
+	}
+	writeJSON(w, r, http.StatusOK, map[string]any{"ok": true, "suggestion": updated})
 }
 
 func parseHourMin(timeOfDay, cronExpr string) (int, int) {
@@ -3035,6 +3138,12 @@ func (c *Console) handleV1Models(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		_ = c.store.SetLLMConfig(store.LLMConfig{
+			Provider: body.Provider,
+			BaseURL:  body.BaseURL,
+			Model:    body.Model,
+			APIKey:   body.APIKey,
+		})
 		writeJSON(w, r, http.StatusOK, map[string]any{"ok": true})
 		return
 	}

@@ -34,7 +34,7 @@ import (
 )
 
 const EngineVersion = "7.0.0"
-const EngineBuildID = "v7.0.4-r2-verified"
+const EngineBuildID = "v7.0.5-interactions-verified"
 
 //go:embed assets/index.html
 var consoleHTML []byte

@@ -582,6 +582,17 @@ body.kb .bottom-nav{display:none}
 .prev-sec-hd{font-size:12.8px;font-weight:800;color:var(--accent2);margin-bottom:4px}
 .dl-banner{background:rgba(16,185,129,.14);border:1px solid rgba(16,185,129,.4);color:var(--emerald);padding:8px 11px;border-radius:10px;font-size:12px;font-weight:700;margin-bottom:8px;display:none}
 .dl-banner.show{display:block}
+.chk-row{
+  display:flex;align-items:center;gap:10px;min-height:40px;padding:6px 4px;
+  cursor:pointer;user-select:none;font-size:13.3px;font-weight:600;color:var(--text);
+  border-radius:9px;transition:background .12s ease;flex:1;min-width:0;
+}
+.chk-row:active{background:rgba(37,99,235,.09)}
+.chk-box{
+  width:20px;height:20px;margin:0;flex-shrink:0;cursor:pointer;
+  accent-color:var(--accent);border-radius:6px;
+}
+.chk-row.done .chk-lbl{text-decoration:line-through;color:var(--muted)}
 </style>
 </head>
 <body>
@@ -957,7 +968,7 @@ body.kb .bottom-nav{display:none}
                   <div class="row" style="justify-content:space-between;margin-bottom:8px">
                     <div class="ls" id="dndDescLbl">静默时段内自动推迟低优建议，保留高优审批记录</div>
                     <label class="switch">
-                      <input type="checkbox" id="chkQuietHours" checked data-action="save-quiet-hours"/>
+                      <input type="checkbox" id="chkQuietHours" checked data-action="toggle-quiet-hours"/>
                       <i></i>
                     </label>
                   </div>
@@ -1872,6 +1883,46 @@ function isRunActiveState(status) {
   return ['CREATED', 'PLANNING', 'QUEUED', 'RUNNING', 'VERIFYING', 'WAIT_APPROVAL', 'WAIT_EXTERNAL', 'WAIT_INPUT', 'PAUSED'].includes(s);
 }
 
+function getRunSteps(r) {
+  if (!r || typeof r !== 'object') return [];
+  if (Array.isArray(r.plan)) return r.plan;
+  if (r.plan && Array.isArray(r.plan.steps)) return r.plan.steps;
+  if (Array.isArray(r.steps)) return r.steps;
+  return [];
+}
+
+function isStepDone(s) {
+  if (!s) return false;
+  return ['SUCCEEDED', 'DONE', 'COMPLETED', 'VERIFIED'].includes(String(s.status || s.state || '').toUpperCase());
+}
+
+function isMilestoneDone(m) {
+  if (!m) return false;
+  if (m.done === true) return true;
+  const st = String(m.state || m.status || '').toLowerCase();
+  return ['verified', 'completed', 'completed_unverified', 'done'].includes(st);
+}
+
+function getGoalLatestReview(g) {
+  if (!g) return '';
+  if (g.latest_review) return g.latest_review;
+  if (Array.isArray(g.reviews) && g.reviews.length > 0) {
+    return g.reviews[0].summary || '';
+  }
+  return '';
+}
+
+function hydrateQuietHoursControls(priv) {
+  if (!priv || typeof priv !== 'object') return;
+  const chk = $('chkQuietHours');
+  if (chk && typeof priv.dnd_enabled === 'boolean') chk.checked = priv.dnd_enabled;
+  if ($('quietStartInp') && priv.quiet_hours_start) $('quietStartInp').value = priv.quiet_hours_start;
+  if ($('quietEndInp') && priv.quiet_hours_end) $('quietEndInp').value = priv.quiet_hours_end;
+  if ($('blockedTopicsInp') && Array.isArray(priv.blocked_topics)) {
+    $('blockedTopicsInp').value = priv.blocked_topics.join(', ');
+  }
+}
+
 // ==================== TAB 1: 今日 TODAY (S02) ====================
 function renderSceneTemplates() {
   const box = $('sceneTemplatesGrid');
@@ -1907,6 +1958,7 @@ async function refreshToday() {
 
     if (d.profile) {
       state.profile = Object.assign(state.profile, d.profile);
+      if (d.profile.privacy) hydrateQuietHoursControls(d.profile.privacy);
       const dismissed = localStorage.getItem('xl_v7_onboard_dismissed') === '1';
       $('onboardBanner').style.display = (!state.profile.onboarded && !dismissed) ? 'block' : 'none';
     }
@@ -1921,21 +1973,25 @@ async function refreshToday() {
     const activeJourney = d.active_journey || null;
     renderTodayActiveRuns(activeRuns, activeJourney);
 
-    const sugs = d.suggestions || [];
+    const sugs = (d.suggestions || []).filter(s => !s.status || s.status === 'pending');
     $('todaySuggestionsWrap').style.display = sugs.length ? 'block' : 'none';
-    $('todaySuggestionsList').innerHTML = sugs.map(s => `
+    $('todaySuggestionsList').innerHTML = sugs.map(s => {
+      const promptTxt = s.proposed_action || s.prompt || s.title || '';
+      const descTxt = s.rationale || s.summary || s.reason || '';
+      return `
       <div class="card">
         <div class="row" style="justify-content:space-between">
           <span class="tag l1">💡 ${esc(s.category || '主动跟进')}</span>
-          <span style="font-size:11px;color:var(--muted)">${esc(s.reason || '')}</span>
+          <span style="font-size:11px;color:var(--muted)">${esc(s.reason || (s.goal_id ? '关联长期目标' : '智能洞察'))}</span>
         </div>
         <div class="lt" style="margin-top:6px">${esc(s.title)}</div>
-        <div class="ls">${esc(s.summary || '')}</div>
+        ${descTxt ? `<div class="ls">${esc(descTxt)}</div>` : ''}
         <div class="row-wrap" style="margin-top:9px">
-          <button class="btn sm ai" data-action="accept-suggestion" data-prompt="${encodeURIComponent(s.prompt || s.title)}" data-id="${esc(s.id || '')}">采纳并委托</button>
+          <button class="btn sm ai" data-action="accept-suggestion" data-prompt="${encodeURIComponent(promptTxt)}" data-id="${esc(s.id || '')}">采纳并委托</button>
           <button class="btn sm ghost" data-action="dismiss-suggestion" data-id="${esc(s.id || '')}">暂不提醒 (冷却)</button>
         </div>
-      </div>`).join('');
+      </div>`;
+    }).join('');
 
     updateGlobalBadges(state.approvals.length + state.takeovers.length, activeRuns.length, d.unread_notifications || 0);
   } catch (_) {
@@ -2020,12 +2076,13 @@ function renderTodayActiveRuns(runs, activeJourney) {
   if (!box) return;
   let html = '';
   runs.forEach(r => {
-    const steps = r.plan || r.steps || [];
-    const doneCnt = steps.filter(s => s.status === 'SUCCEEDED' || s.status === 'done').length;
-    const pct = steps.length ? Math.round((doneCnt / steps.length) * 100) : (r.status === 'SUCCEEDED' ? 100 : 35);
+    const st = String(r.status || r.state || 'RUNNING').toUpperCase();
+    const steps = getRunSteps(r);
+    const doneCnt = steps.filter(isStepDone).length;
+    const pct = steps.length ? Math.round((doneCnt / steps.length) * 100) : (st === 'SUCCEEDED' ? 100 : 35);
     html += `<div class="card" style="cursor:pointer" data-action="open-run" data-id="${esc(r.id)}">
       <div class="row" style="justify-content:space-between;flex-wrap:wrap">
-        ${runStateBadgeHTML(r.status)}
+        ${runStateBadgeHTML(st)}
         <span style="font-size:11.3px;color:var(--muted)">v${r.version || 1} · ${esc((r.id || '').slice(0, 12))}</span>
       </div>
       <div class="lt" style="margin-top:7px">${esc((r.goal_spec && r.goal_spec.goal) || r.title || r.goal || '后台委托任务')}</div>
@@ -2234,8 +2291,8 @@ function renderMessageStream() {
     // Unified, Collapsible Task Contract & Progress Fold (Auto-collapsed when finished so chat stays clean!)
     if (gs || runObj || rid) {
       const st = liveState || 'RUNNING';
-      const steps = (runObj && (runObj.plan || runObj.steps)) || [];
-      const doneCnt = steps.filter(s => s.status === 'SUCCEEDED' || s.status === 'done').length;
+      const steps = getRunSteps(runObj);
+      const doneCnt = steps.filter(isStepDone).length;
       const pct = steps.length ? Math.round((doneCnt / steps.length) * 100) : (st === 'SUCCEEDED' ? 100 : 40);
       const keepOpen = isRunActiveState(st);
       const goalTitle = (gs && gs.goal) || (runObj && (runObj.title || runObj.goal)) || '委托任务';
@@ -2536,8 +2593,8 @@ function renderRunsList() {
 
   box.innerHTML = list.map(r => {
     const st = String(r.status || r.state || 'CREATED').toUpperCase();
-    const steps = r.plan || r.steps || [];
-    const doneCnt = steps.filter(s => s.status === 'SUCCEEDED' || s.status === 'done').length;
+    const steps = getRunSteps(r);
+    const doneCnt = steps.filter(isStepDone).length;
     const pct = steps.length ? Math.round((doneCnt / steps.length) * 100) : (st === 'SUCCEEDED' ? 100 : 35);
     const title = (r.goal_spec && r.goal_spec.goal) || r.title || r.goal || '委托任务';
     const ver = r.version || 1;
@@ -2546,7 +2603,7 @@ function renderRunsList() {
     return `<div class="card ${isUnk ? 'warn-card' : ''}" style="padding:11px 13px;cursor:pointer" data-action="open-run" data-id="${esc(r.id)}">
       <div class="row" style="justify-content:space-between;align-items:center">
         ${runStateBadgeHTML(st)}
-        <span style="font-size:11px;color:var(--muted)">步骤 ${doneCnt}/${steps.length || 1} · $${Number(r.spent_cost || r.reserved_budget || 0).toFixed(2)}</span>
+        <span style="font-size:11px;color:var(--muted)">步骤 ${doneCnt}/${steps.length || 1} · $${Number(r.spent_cost ?? r.actual_cost ?? r.reserved_budget ?? 0).toFixed(2)}</span>
       </div>
       <div class="lt" style="margin-top:6px;font-size:13.6px">${esc(title)}</div>
       <div class="prog" style="margin:6px 0"><i style="width:${Math.max(10, pct)}%"></i></div>
@@ -2588,10 +2645,10 @@ function buildRunDetailHTML(detail) {
   const st = String(r.status || r.state || 'CREATED').toUpperCase();
   const ver = r.version || 1;
   const gs = r.goal_spec || {};
-  const steps = r.plan || r.steps || [];
+  const steps = getRunSteps(r);
   const subRuns = detail.sub_runs || r.sub_runs || [];
   const artifacts = detail.artifacts || r.artifacts || [];
-  const mems = detail.used_memories || r.used_memory_ids || [];
+  const mems = detail.used_memories || r.used_memory_ids || r.used_memories || [];
   const receipts = r.receipts || (r.receipt_id ? [{ receipt_id: r.receipt_id, status: 'CONFIRMED' }] : []);
 
   const summaryMsg = r.result_summary || r.last_error || '';
@@ -2638,11 +2695,13 @@ function buildRunDetailHTML(detail) {
       if (['FAILED', 'CANCELLED', 'EXPIRED'].includes(st) && ['RUNNING', 'QUEUED', 'PLANNING'].includes(stepSt)) {
         stepSt = st;
       }
+      const specRole = s.specialist || s.assigned_role || '';
+      const stepDesc = s.summary || s.tool || s.tool_name || '';
       return `
       <div class="li" style="padding:8px 0">
         <div class="grow">
-          <div class="lt" style="font-size:12.8px">${idx + 1}. ${esc(s.title || s.name || s.id || '执行步骤')} ${s.specialist ? `<span class="tag l1">@${esc(s.specialist)}</span>` : ''}</div>
-          <div class="ls">${esc(s.summary || s.tool || '')}</div>
+          <div class="lt" style="font-size:12.8px">${idx + 1}. ${esc(s.title || s.name || s.id || '执行步骤')} ${specRole ? `<span class="tag l1">@${esc(specRole)}</span>` : ''}</div>
+          <div class="ls">${esc(stepDesc)}</div>
         </div>
         ${runStateBadgeHTML(stepSt)}
       </div>`;
@@ -2670,7 +2729,8 @@ function buildRunDetailHTML(detail) {
   if (artifacts.length || receipts.length) {
     h += `<div class="sec-hd"><span>📦 交付产物与外部回执核验</span></div><div class="card">`;
     receipts.forEach(rc => {
-      h += `<div class="li"><div><div class="lt" style="font-size:12.8px">🧾 外部真实回执 Receipt</div><div class="ls">${esc(rc.receipt_id)}</div></div><span class="tag l2">已核验唯一发送</span></div>`;
+      const refId = rc.provider_ref_id || rc.receipt_id || rc.id || '';
+      h += `<div class="li"><div><div class="lt" style="font-size:12.8px">🧾 外部真实回执 Receipt</div><div class="ls">${esc(refId)}${rc.summary ? ' · ' + esc(rc.summary) : ''}</div></div><span class="tag l2">已核验唯一发送</span></div>`;
     });
     artifacts.forEach(art => {
       const aid = art.id || art.artifact_id || '';
@@ -2690,15 +2750,16 @@ function buildRunDetailHTML(detail) {
   }
 
   // Budget & Skill Extraction + Star Rating
+  const curRating = Number(r.rating ?? r.user_rating ?? 0);
   h += `<div class="card" style="padding:11px 13px">
     <div class="row" style="justify-content:space-between;margin-bottom:8px;gap:6px">
-      <span style="font-size:12.2px;font-weight:700">💰 消耗 $${Number(r.spent_cost || r.reserved_budget || 0).toFixed(3)} / 上限 $${Number(gs.max_budget || r.max_budget || 2.0).toFixed(2)}</span>
+      <span style="font-size:12.2px;font-weight:700">💰 消耗 $${Number(r.spent_cost ?? r.actual_cost ?? r.reserved_budget ?? 0).toFixed(3)} / 上限 $${Number(gs.max_budget || r.max_budget || 2.0).toFixed(2)}</span>
       ${mems.length ? `<span class="tag l2">引用记忆 ${mems.length} 条</span>` : ''}
     </div>
     <div class="row-wrap" style="justify-content:space-between;padding-top:8px;border-top:1px solid var(--line);gap:6px">
       <div class="row" style="gap:3px">
         <span style="font-size:11.8px;color:var(--muted)">评价：</span>
-        ${[1,2,3,4,5].map(n => `<button class="btn xs ghost" style="min-width:28px;padding:0 4px" data-action="rate-run" data-id="${esc(r.id)}" data-stars="${n}">${(r.rating || 0) >= n ? '⭐' : '☆'}</button>`).join('')}
+        ${[1,2,3,4,5].map(n => `<button class="btn xs ghost" style="min-width:28px;padding:0 4px" data-action="rate-run" data-id="${esc(r.id)}" data-stars="${n}">${curRating >= n ? '⭐' : '☆'}</button>`).join('')}
       </div>
       <button class="btn xs ai" data-action="extract-skill" data-id="${esc(r.id)}">✨ 提炼技能</button>
     </div>
@@ -2730,7 +2791,11 @@ function renderAutomationsList() {
       box.innerHTML = state.automations.map(a => {
         const aid = a.id || a.automation_id;
         const occs = a.occurrences || a.history || [];
-        const schedParts = [a.schedule_type || 'daily', a.time_of_day || a.cron || a.cron_expr, '🌍 ' + (a.timezone || 'Asia/Shanghai')].filter(Boolean);
+        const trigMap = { daily: '每天定时', workdays: '工作日', weekly: '每周定时', once: '单次定时', interval: `每 ${a.every_minutes || 30} 分钟巡检`, condition: '条件监控' };
+        const rawTrig = a.trigger_kind || a.schedule_type || 'daily';
+        const trigLbl = state.lang === 'en-US' ? rawTrig : (trigMap[rawTrig] || rawTrig);
+        const hhmm = a.time_of_day || (typeof a.hour === 'number' && rawTrig !== 'interval' ? `${String(a.hour).padStart(2, '0')}:${String(a.minute || 0).padStart(2, '0')}` : '');
+        const schedParts = [trigLbl, hhmm || a.cron || a.cron_expr, '🌍 ' + (a.timezone || 'Asia/Shanghai')].filter(Boolean);
         return `<div class="card" style="padding:11px 13px">
           <div class="row" style="justify-content:space-between;align-items:flex-start;gap:8px">
             <div class="grow">
@@ -2771,14 +2836,55 @@ function renderAutomationsList() {
 // Long-Term Goals & Multi-Day Journeys
 async function loadGoalsAndJourneys() {
   try {
-    const [gRes, jRes] = await Promise.all([
+    const [gRes, jRes, pRes] = await Promise.all([
       apiGet('/api/v1/goals').catch(() => ({ goals: [] })),
-      apiGet('/api/journeys').catch(() => ({ items: [] }))
+      apiGet('/api/journeys').catch(() => ({ items: [] })),
+      apiGet('/api/v1/profile').catch(() => null)
     ]);
     state.longGoals = gRes.goals || gRes.items || (Array.isArray(gRes) ? gRes : []);
     state.journeys = jRes.items || [];
+    if (pRes && pRes.privacy) {
+      state.profile = Object.assign(state.profile, pRes);
+      hydrateQuietHoursControls(pRes.privacy);
+    }
     renderGoalsAndJourneys();
   } catch (_) {}
+}
+
+function renderJourneyModalHTML(j) {
+  const checklist = Array.isArray(j.prep_checklist) ? j.prep_checklist : [];
+  const doneCnt = checklist.filter(c => !!c.done).length;
+  let html = `<div class="card hi">
+    <div class="row" style="justify-content:space-between;align-items:center">
+      <div class="lt">阶段进度：Day ${j.current_day || 0} / ${j.total_days || 3}</div>
+      <div class="row" style="gap:6px">
+        <button class="btn xs sec" data-action="replan-journey-rain" data-id="${esc(j.id)}" data-day="${j.current_day || 1}" data-in-sheet="1">☔ 雨天 Plan B</button>
+        <button class="btn xs danger" data-action="delete-journey" data-id="${esc(j.id)}">删除</button>
+      </div>
+    </div>
+    <div class="ls" style="margin-top:5px">${esc(j.overview_summary || '')}</div>
+  </div>`;
+  if (checklist.length) {
+    html += `<div class="card" style="padding:10px 13px">
+      <div class="row" style="justify-content:space-between;margin-bottom:4px">
+        <div class="lt" style="font-size:13.2px">🎒 行前准备与随身清单</div>
+        <span class="tag l2">${doneCnt}/${checklist.length} 已备齐</span>
+      </div>
+      ${checklist.map(c => `<div class="li" style="padding:2px 0">
+        <label class="chk-row ${c.done ? 'done' : ''}">
+          <input type="checkbox" class="chk-box" ${c.done ? 'checked' : ''} data-action="toggle-journey-check" data-journey-id="${esc(j.id)}" data-check-id="${esc(c.id)}"/>
+          <span class="chk-lbl">${esc(c.text)}</span>
+        </label>
+        ${c.category ? `<span class="tag l0">${esc(c.category)}</span>` : ''}
+      </div>`).join('')}
+    </div>`;
+  }
+  html += (j.days || []).map(d => `<div class="card">
+    <div class="lt">Day ${d.day_index} · ${esc(d.title)}</div>
+    <div class="ls" style="margin-top:4px">🌅 ${esc(d.morning || '')}<br/>☀️ ${esc(d.afternoon || '')}<br/>🌙 ${esc(d.evening || '')}</div>
+    ${d.plan_b ? `<div class="ls" style="color:var(--amber);margin-top:5px">☔ Plan B: ${esc(d.plan_b)}</div>` : ''}
+  </div>`).join('');
+  return html;
 }
 
 function renderGoalsAndJourneys() {
@@ -2788,26 +2894,32 @@ function renderGoalsAndJourneys() {
   if (gbox) {
     gbox.innerHTML = state.longGoals.length ? state.longGoals.map(g => {
       const ms = g.milestones || [];
-      const done = ms.filter(m => m.status === 'completed' || m.done).length;
-      const pct = ms.length ? Math.round((done / ms.length) * 100) : 25;
+      const done = ms.filter(isMilestoneDone).length;
+      const pct = ms.length ? Math.round((done / ms.length) * 100) : (Number(g.progress_pct) || 0);
+      const latestRev = getGoalLatestReview(g);
       return `<div class="card">
-        <div class="row" style="justify-content:space-between">
-          <div class="lt">🎯 ${esc(g.title)}</div>
-          <span class="tag l2">${done}/${ms.length} 里程碑</span>
+        <div class="row" style="justify-content:space-between;align-items:center;gap:8px">
+          <div class="lt" style="min-width:0;overflow:hidden;text-overflow:ellipsis">🎯 ${esc(g.title)}</div>
+          <span class="tag ${done === ms.length && ms.length > 0 ? 'l2' : 'l1'}" style="flex-shrink:0">${done}/${ms.length} 里程碑</span>
         </div>
-        <div class="prog"><i style="width:${Math.max(10, pct)}%"></i></div>
-        <div>${ms.map((m, idx) => `
-          <div class="li" style="padding:6px 0">
-            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px">
-              <input type="checkbox" ${(m.status === 'completed' || m.done) ? 'checked' : ''} data-action="toggle-milestone" data-goal-id="${esc(g.id)}" data-idx="${idx}"/>
-              <span>${esc(m.title)}</span>
+        <div class="prog"><i style="width:${ms.length && done === 0 ? 6 : Math.max(6, pct)}%"></i></div>
+        <div>${ms.map((m, idx) => {
+          const checked = isMilestoneDone(m);
+          const linkedRun = m.linked_run_id || m.run_id || '';
+          return `
+          <div class="li" style="padding:2px 0">
+            <label class="chk-row ${checked ? 'done' : ''}">
+              <input type="checkbox" class="chk-box" ${checked ? 'checked' : ''} data-action="toggle-milestone" data-goal-id="${esc(g.id)}" data-ms-id="${esc(m.id || '')}" data-idx="${idx}"/>
+              <span class="chk-lbl">${esc(m.title)}</span>
             </label>
-            ${m.run_id ? `<span class="tag l1" data-action="open-run" data-id="${esc(m.run_id)}">Run ›</span>` : ''}
-          </div>`).join('')}
+            ${linkedRun ? `<button class="btn xs ghost" data-action="open-run" data-id="${esc(linkedRun)}">任务 ›</button>` : ''}
+          </div>`;
+        }).join('')}
         </div>
-        ${g.latest_review ? `<div class="md" style="margin-top:8px;background:var(--bg);padding:9px 11px;border-radius:10px">${renderMD(g.latest_review)}</div>` : ''}
-        <div class="row-wrap" style="margin-top:9px">
+        ${latestRev ? `<div class="md" style="margin-top:8px;background:var(--bg);padding:9px 11px;border-radius:10px;border:1px solid var(--line)">${renderMD(latestRev)}</div>` : ''}
+        <div class="row-wrap" style="margin-top:9px;justify-content:space-between">
           <button class="btn sm ai" data-action="review-goal" data-id="${esc(g.id)}">📊 生成周度复盘建议</button>
+          <button class="btn xs danger" data-action="delete-goal" data-id="${esc(g.id)}">删除</button>
         </div>
       </div>`;
     }).join('') : `<div class="empty">暂无长期目标，可在上方创建带可验证里程碑的目标。</div>`;
@@ -2822,9 +2934,12 @@ function renderGoalsAndJourneys() {
           <span class="tag l2">Day ${j.current_day || 0}/${j.total_days || 3}</span>
         </div>
         <div class="ls" style="margin-top:4px">${esc(j.overview_summary || '支持早晚主动跟进、行前必带清单与突发降雨室内 Plan B 动态重排')}</div>
-        <div class="row-wrap" style="margin-top:9px">
-          <button class="btn sm ai" data-action="open-journey" data-id="${esc(j.id)}">打开分阶段随行台 ›</button>
-          <button class="btn sm sec" data-action="replan-journey-rain" data-id="${esc(j.id)}" data-day="${j.current_day || 1}">☔ 雨天室内 Plan B</button>
+        <div class="row-wrap" style="margin-top:9px;justify-content:space-between">
+          <div class="row-wrap" style="gap:7px">
+            <button class="btn sm ai" data-action="open-journey" data-id="${esc(j.id)}">打开分阶段随行台 ›</button>
+            <button class="btn sm sec" data-action="replan-journey-rain" data-id="${esc(j.id)}" data-day="${j.current_day || 1}">☔ 雨天室内 Plan B</button>
+          </div>
+          <button class="btn xs danger" data-action="delete-journey" data-id="${esc(j.id)}">删除</button>
         </div>
       </div>`).join('') : `<div class="empty" style="padding:12px">暂无多日随行计划</div>`;
   }
@@ -2873,12 +2988,12 @@ async function openMeSubPanel(panel) {
 async function renderMemoryPanel(cat = '', q = '') {
   const [mRes, pRes] = await Promise.all([
     apiGet(`/api/v1/memories?category=${encodeURIComponent(cat)}&q=${encodeURIComponent(q)}`).catch(() => ({ memories: [] })),
-    apiGet('/api/v1/memories/proposals').catch(() => ({ proposals: [] }))
+    apiGet('/api/v1/memories/proposals?status=pending').catch(() => ({ proposals: [] }))
   ]);
   const mems = mRes.memories || mRes.items || (Array.isArray(mRes) ? mRes : []);
-  const props = pRes.proposals || pRes.items || [];
+  const props = (pRes.proposals || pRes.items || []).filter(p => !p.status || p.status === 'pending');
   const catName = { fact: '事实', preference: '偏好', project: '项目', rule: '规则', relation: '关系' };
-  const scopeName = { global: '全局', project: '项目', task: '单任务' };
+  const scopeName = { global: '全局', project: '项目', task: '单任务', connector: '连接器' };
 
   let h = `<div class="row" style="margin-bottom:8px;gap:6px">
     <input class="inp grow" id="memSearchQ" value="${esc(q)}" placeholder="🔍 搜索记忆内容或标签…"/>
@@ -2894,16 +3009,20 @@ async function renderMemoryPanel(cat = '', q = '') {
   if (props.length) {
     h += `<div class="card warn-card" style="padding:11px 13px">
       <div class="lt" style="margin-bottom:6px;font-size:13.2px">✨ 待确认的候选记忆 (${props.length})</div>
-      ${props.map(p => `<div class="li" style="padding:8px 0">
+      ${props.map(p => {
+        const pScope = p.suggested_scope || p.scope || 'global';
+        const pCat = p.category || p.kind || 'preference';
+        return `<div class="li" style="padding:8px 0">
         <div class="grow">
-          <div class="lt" style="font-size:13px">${esc(catName[p.category] || p.key || '偏好')}：${esc(p.value || p.content)}</div>
-          <div class="ls">范围: ${esc(scopeName[p.scope] || p.scope || '全局')} · 来源: 对话推断</div>
+          <div class="lt" style="font-size:13px">${esc(catName[pCat] || p.title || p.key || '偏好')}：${esc(p.value || p.content)}</div>
+          <div class="ls">范围: ${esc(scopeName[pScope] || pScope)} · 来源: 对话推断</div>
         </div>
         <div class="row" style="gap:5px;flex-shrink:0">
           <button class="btn xs ai" data-action="decide-mem-proposal" data-id="${esc(p.id)}" data-decision="accept">确认</button>
           <button class="btn xs danger" data-action="decide-mem-proposal" data-id="${esc(p.id)}" data-decision="reject">忽略</button>
         </div>
-      </div>`).join('')}
+      </div>`;
+      }).join('')}
     </div>`;
   }
 
@@ -2993,13 +3112,17 @@ async function renderTeamSkillsPanel() {
     <div class="card" style="padding:8px 13px">
       ${agents.map(a => `<div class="li" style="padding:9px 0">
         <div class="grow">
-          <div class="lt" style="font-size:13.4px">🤖 ${esc(a.name || a.id)} <span class="tag l1">${esc(a.role || a.id)}</span></div>
+          <div class="lt" style="font-size:13.4px">🤖 ${esc(a.title || a.name || a.id)} <span class="tag l1">${esc(a.built_in ? (a.id || '内置专员') : '自定义')}</span></div>
+          ${a.responsibility ? `<div class="ls">${esc(a.responsibility)}</div>` : ''}
           <div class="ls">授权工具: ${esc((a.tool_allowlist || a.tools || ['scoped_read']).join(' · '))}</div>
         </div>
-        <label class="switch">
-          <input type="checkbox" ${a.enabled !== false && !a.paused ? 'checked' : ''} data-action="toggle-agent" data-id="${esc(a.id)}"/>
-          <i></i>
-        </label>
+        <div class="row" style="gap:8px;flex-shrink:0">
+          ${!a.built_in ? `<button class="btn xs danger" data-action="delete-custom-agent" data-id="${esc(a.id)}">删除</button>` : ''}
+          <label class="switch">
+            <input type="checkbox" ${a.enabled !== false && !a.paused ? 'checked' : ''} data-action="toggle-agent" data-id="${esc(a.id)}"/>
+            <i></i>
+          </label>
+        </div>
       </div>`).join('')}
     </div>`;
   } else {
@@ -3017,8 +3140,8 @@ async function renderTeamSkillsPanel() {
     <div class="card" style="padding:8px 13px">
       ${skills.length ? skills.map(sk => `<div class="li" style="padding:9px 0">
         <div class="grow">
-          <div class="lt" style="font-size:13.4px">⚡ ${esc(sk.name || sk.title)} <span class="tag l2">v${esc(sk.version || '1.0.0')}</span></div>
-          <div class="ls">${esc(sk.description || '固定版本参数契约 · 支持沙箱干跑')}</div>
+          <div class="lt" style="font-size:13.4px">⚡ ${esc(sk.name || sk.title)} <span class="tag l2">v${esc(sk.latest_version || sk.version || '1.0.0')}</span></div>
+          <div class="ls">${esc(sk.summary || sk.description || '固定版本参数契约 · 支持沙箱干跑')}</div>
         </div>
         <button class="btn xs sec" data-action="dry-run-skill" data-id="${esc(sk.id)}">🧪 干跑</button>
       </div>`).join('') : `<div class="empty">暂无技能，可在任意已完成任务详情中点击「提炼为技能」</div>`}
@@ -3202,13 +3325,20 @@ async function renderModelsBudgetPanel() {
       <input class="inp grow" id="budgetDailyInp" type="number" step="0.5" value="${esc(lRes.daily_limit || 15)}" placeholder="每日上限 ($)"/>
       <button class="btn sm sec" data-action="save-budget-cap">更新上限</button>
     </div>
-    ${entries.length ? entries.slice(0, 8).map(e => `<div class="li" style="padding:7px 0">
+    ${entries.length ? entries.slice(0, 8).map(e => {
+      const stUp = String(e.status || '').toUpperCase();
+      const stLbl = stUp === 'SETTLED' ? '已结算' : (stUp === 'RESERVED' ? '额度预留中' : (stUp === 'RELEASED' ? '预留已释放' : esc(e.status || '')));
+      const costVal = stUp === 'SETTLED'
+        ? (e.settled_units ?? e.actual_cost ?? e.reserved_units ?? 0)
+        : (e.reserved_units ?? e.reserved_amount ?? e.settled_units ?? e.amount ?? 0);
+      return `<div class="li" style="padding:7px 0">
       <div>
         <div class="lt" style="font-size:12.4px">任务 #${esc((e.run_id || '').slice(-8))} ${e.parent_run_id ? `(子任务)` : ''}</div>
-        <div class="ls">${e.status === 'SETTLED' ? '已结算' : (e.status === 'RESERVED' ? '额度预留中' : esc(e.status || ''))}</div>
+        <div class="ls">${stLbl}</div>
       </div>
-      <b>$${Number(e.actual_cost || e.reserved_amount || e.amount || 0).toFixed(3)}</b>
-    </div>`).join('') : `<div class="ls">暂无花费记录，每次派发子任务前自动校验预算上限。</div>`}
+      <b>$${Number(costVal || 0).toFixed(3)}</b>
+    </div>`;
+    }).join('') : `<div class="ls">暂无花费记录，每次派发子任务前自动校验预算上限。</div>`}
   </div>`;
   $('meSubBody').innerHTML = h;
 }
@@ -3220,7 +3350,11 @@ async function renderPrivacyAccountPanel() {
     apiGet('/api/v1/sessions').catch(() => ({ sessions: [] }))
   ]);
   const priv = prof.privacy || {};
-  const sessions = sessRes.sessions || sessRes.items || [{ id: 'current_loopback', device: 'StepX Neo Local WebView', current: true }];
+  const allowTrain = !!(priv.allow_model_training ?? priv.allow_training);
+  const allowTelem = !!priv.allow_telemetry;
+  const allowProact = (priv.allow_proactive_service ?? priv.allow_proactive) !== false;
+  const rawSessions = sessRes.sessions || sessRes.items || [];
+  const sessions = rawSessions.length ? rawSessions : [{ session_id: 'current_loopback', device_name: 'StepX Neo Local WebView', platform: 'Android Loopback', current: true }];
 
   let h = `<div class="card" style="padding:12px 13px">
     <div class="lt" style="margin-bottom:8px">👤 个人资料与时区联动</div>
@@ -3240,24 +3374,30 @@ async function renderPrivacyAccountPanel() {
     <div class="lt" style="margin-bottom:4px">🔒 隐私控制开关</div>
     <div class="li">
       <div><div class="lt" style="font-size:13.2px">允许对话数据用于模型训练</div><div class="ls">默认严格关闭，保障本机隐私安全</div></div>
-      <label class="switch"><input type="checkbox" id="privTrain" ${priv.allow_training ? 'checked' : ''} data-action="save-privacy-toggles"/><i></i></label>
+      <label class="switch"><input type="checkbox" id="privTrain" ${allowTrain ? 'checked' : ''} data-action="save-privacy-toggles"/><i></i></label>
     </div>
     <div class="li">
       <div><div class="lt" style="font-size:13.2px">最小化匿名诊断统计</div><div class="ls">仅记录本地性能耗时统计</div></div>
-      <label class="switch"><input type="checkbox" id="privTelemetry" ${priv.allow_telemetry ? 'checked' : ''} data-action="save-privacy-toggles"/><i></i></label>
+      <label class="switch"><input type="checkbox" id="privTelemetry" ${allowTelem ? 'checked' : ''} data-action="save-privacy-toggles"/><i></i></label>
     </div>
     <div class="li">
       <div><div class="lt" style="font-size:13.2px">允许目标与随行主动建议</div><div class="ls">遵循免打扰时段与冷却策略</div></div>
-      <label class="switch"><input type="checkbox" id="privProactive" ${priv.allow_proactive !== false ? 'checked' : ''} data-action="save-privacy-toggles"/><i></i></label>
+      <label class="switch"><input type="checkbox" id="privProactive" ${allowProact ? 'checked' : ''} data-action="save-privacy-toggles"/><i></i></label>
     </div>
   </div>
 
   <div class="card" style="padding:10px 13px">
     <div class="lt" style="margin-bottom:4px">📱 活跃设备会话</div>
-    ${sessions.map(s => `<div class="li">
-      <div><div class="lt" style="font-size:13.2px">${esc(s.device || s.user_agent || s.id)}</div><div class="ls">${esc(s.remote_addr || '127.0.0.1')}</div></div>
-      ${s.current ? '<span class="tag l2">当前设备</span>' : `<button class="btn xs danger" data-action="revoke-session" data-id="${esc(s.id)}">下线</button>`}
-    </div>`).join('')}
+    ${sessions.map((s, idx) => {
+      const sid = s.session_id || s.id || ('sess_' + idx);
+      const devName = s.device_name || s.device || s.user_agent || sid;
+      const metaLbl = [s.platform, s.remote_addr || '127.0.0.1'].filter(Boolean).join(' · ');
+      const isCurrent = !!(s.current || (idx === 0 && !s.revoked && (sid.includes('local') || sid.includes('loopback'))));
+      return `<div class="li">
+      <div><div class="lt" style="font-size:13.2px">${esc(devName)}</div><div class="ls">${esc(metaLbl)}</div></div>
+      ${s.revoked ? '<span class="tag l0">已下线</span>' : (isCurrent ? '<span class="tag l2">当前设备</span>' : `<button class="btn xs danger" data-action="revoke-session" data-id="${esc(sid)}">下线</button>`)}
+    </div>`;
+    }).join('')}
   </div>
 
   <div class="card danger-card" style="padding:12px 13px">
@@ -3811,6 +3951,9 @@ document.addEventListener('click', async e => {
 
   const btn = e.target.closest('[data-action]');
   if (!btn) return;
+  if (btn.tagName === 'INPUT' && ['checkbox', 'radio', 'file'].includes(btn.type)) {
+    return; // Handled cleanly via native 'change' listener without intercepting native check state
+  }
   const act = btn.dataset.action;
 
   if (act !== 'open-run' && e.target.closest('[data-action="control-run"]')) {
@@ -3915,15 +4058,19 @@ document.addEventListener('click', async e => {
     case 'create-workspace': {
       const name = $('newWsNameInp')?.value.trim();
       if (!name) return;
-      const id = 'ws_' + Date.now().toString(36);
-      await apiPost('/api/v1/workspaces', { id, name }).catch(() => {});
-      state.workspaces.push({ id, name, icon: '🗂️' });
-      state.workspaceId = id;
-      localStorage.setItem('xl_v7_ws', id);
+      const reqId = 'ws_' + Date.now().toString(36);
+      const res = await apiPost('/api/v1/workspaces', { id: reqId, name }).catch(err => { toast(err.message); return null; });
+      if (!res) break;
+      const ws = res.workspace || { id: reqId, name };
+      await apiPost('/api/v1/workspaces/switch', { workspace_id: ws.id }).catch(() => {});
+      state.workspaces.push({ id: ws.id, name: ws.name || name, icon: '🗂️' });
+      state.workspaceId = ws.id;
+      localStorage.setItem('xl_v7_ws', ws.id);
       closeSheet('workspaceSheet');
       updateWorkspaceLabels();
+      connectIncrementalEvents();
       refreshToday();
-      toast('✓ 已创建并切换至新空间: ' + name);
+      toast('✓ 已创建并切换至新空间: ' + (ws.name || name));
       break;
     }
 
@@ -3974,15 +4121,28 @@ document.addEventListener('click', async e => {
       break;
     }
     case 'accept-suggestion': {
+      const sugId = btn.dataset.id || '';
       const prompt = decodeURIComponent(btn.dataset.prompt || '');
+      if (sugId) {
+        await apiPost(`/api/v1/suggestions/${encodeURIComponent(sugId)}/decide`, { decision: 'accept' }).catch(() => {});
+      }
+      btn.closest('.card')?.remove();
       switchTab('delegate');
       sendDelegateMessage(prompt);
       break;
     }
-    case 'dismiss-suggestion':
+    case 'dismiss-suggestion': {
+      const sugId = btn.dataset.id || '';
+      if (sugId) {
+        await apiPost(`/api/v1/suggestions/${encodeURIComponent(sugId)}/decide`, { decision: 'dismiss' }).catch(() => {});
+      }
       btn.closest('.card')?.remove();
-      toast('已静音该建议并进入冷却期');
+      if ($('todaySuggestionsList') && !$('todaySuggestionsList').children.length) {
+        $('todaySuggestionsWrap').style.display = 'none';
+      }
+      toast('已静音该建议并进入 72 小时冷却期');
       break;
+    }
 
     // Live Pulse Sheet
     case 'open-pulse-sheet': {
@@ -4223,64 +4383,100 @@ document.addEventListener('click', async e => {
       await apiDel('/api/goals?id=' + encodeURIComponent(btn.dataset.id)).catch(() => {});
       loadAutomationsAndTrackers();
       break;
-    case 'save-quiet-hours':
-      await apiPost('/api/v1/profile', {
-        quiet_enabled: $('chkQuietHours')?.checked,
+    case 'save-quiet-hours': {
+      const r = await apiPost('/api/v1/profile', {
+        quiet_enabled: !!$('chkQuietHours')?.checked,
+        dnd_enabled: !!$('chkQuietHours')?.checked,
         quiet_hours_start: $('quietStartInp')?.value || '22:00',
         quiet_hours_end: $('quietEndInp')?.value || '08:00',
-        blocked_topics: ($('blockedTopicsInp')?.value || '').split(',').map(s => s.trim()).filter(Boolean)
-      }).catch(() => {});
-      toast('✓ 静默时段与勿扰策略已保存');
+        blocked_topics: ($('blockedTopicsInp')?.value || '').split(/[,，]/).map(s => s.trim()).filter(Boolean)
+      }).catch(err => { toast(err.message); return null; });
+      if (r) {
+        if (r.privacy) state.profile.privacy = r.privacy;
+        toast('✓ 静默时段与勿扰策略已保存');
+      }
       break;
+    }
     case 'create-long-goal': {
       const title = $('goalTitleInp')?.value.trim();
-      if (!title) return;
+      if (!title) { toast('请输入长期目标名称'); return; }
       const milestones = ($('goalMilestonesInp')?.value || '').split(/[,，]/).map(s => s.trim()).filter(Boolean).map(m => ({ title: m, status: 'pending' }));
-      await apiPost('/api/v1/goals', {
+      const created = await apiPost('/api/v1/goals', {
         title,
         budget_limit: parseFloat($('goalBudgetInp')?.value || '0'),
-        milestones: milestones.length ? milestones : [{ title: '阶段一：收集资料并输出方案', status: 'in_progress' }]
-      }).catch(err => toast(err.message));
+        milestones: milestones.length ? milestones : [{ title: '阶段一：收集资料并输出方案', status: 'pending' }]
+      }).catch(err => { toast(err.message); return null; });
+      if (!created) break;
       $('goalTitleInp').value = '';
       $('goalMilestonesInp').value = '';
-      loadGoalsAndJourneys();
+      await loadGoalsAndJourneys();
       toast('🎯 长期目标已创建');
       break;
     }
-    case 'review-goal':
-      await apiPost(`/api/v1/goals/${encodeURIComponent(btn.dataset.id)}/review`, {}).catch(() => {});
-      loadGoalsAndJourneys();
-      toast('✓ 已生成最新目标推进复盘');
+    case 'review-goal': {
+      const r = await apiPost(`/api/v1/goals/${encodeURIComponent(btn.dataset.id)}/review`, {}).catch(err => { toast(err.message); return null; });
+      if (r) {
+        await loadGoalsAndJourneys();
+        toast('✓ 已生成最新目标周度复盘建议');
+      }
       break;
+    }
+    case 'delete-goal': {
+      const r = await apiDel(`/api/v1/goals/${encodeURIComponent(btn.dataset.id)}`).catch(err => { toast(err.message); return null; });
+      if (r) {
+        await loadGoalsAndJourneys();
+        toast('🗑️ 已移除该长期目标');
+      }
+      break;
+    }
     case 'create-journey': {
       const dest = $('jrnDestInp')?.value.trim();
-      if (!dest) return;
+      if (!dest) { toast('请输入目的地或随行主题'); return; }
       btn.disabled = true;
-      await apiPost('/api/journeys', {
+      const created = await apiPost('/api/journeys', {
         destination: dest,
         total_days: Number($('jrnDaysSel')?.value || 3),
         preferences: $('jrnPrefInp')?.value.trim() || ''
-      }).catch(() => {});
+      }).catch(err => { toast(err.message); return null; });
       btn.disabled = false;
+      if (!created) break;
       $('jrnDestInp').value = '';
-      loadGoalsAndJourneys();
+      await loadGoalsAndJourneys();
       toast('🧭 多日随行计划已生成');
       break;
     }
     case 'open-journey': {
-      const j = await apiGet('/api/journeys?id=' + encodeURIComponent(btn.dataset.id)).catch(() => null);
+      const j = await apiGet('/api/journeys?id=' + encodeURIComponent(btn.dataset.id)).catch(err => { toast(err.message); return null; });
       if (!j) return;
       $('dialogTitle').textContent = '🧭 ' + (j.title || '随行工作台');
-      $('dialogBody').innerHTML = `<div class="card hi"><div class="lt">阶段进度：Day ${j.current_day || 0} / ${j.total_days || 3}</div><div class="ls" style="margin-top:5px">${esc(j.overview_summary || '')}</div></div>` +
-        (j.days || []).map(d => `<div class="card"><div class="lt">Day ${d.day_index} · ${esc(d.title)}</div><div class="ls" style="margin-top:4px">🌅 ${esc(d.morning || '')}<br/>☀️ ${esc(d.afternoon || '')}<br/>🌙 ${esc(d.evening || '')}</div>${d.plan_b ? `<div class="ls" style="color:var(--amber);margin-top:5px">☔ Plan B: ${esc(d.plan_b)}</div>` : ''}</div>`).join('');
+      $('dialogBody').innerHTML = renderJourneyModalHTML(j);
       openSheet('dialogSheet');
       break;
     }
-    case 'replan-journey-rain':
-      await apiPost('/api/journeys/replan', { id: btn.dataset.id, day_index: Number(btn.dataset.day || 1), change_request: '突遇降雨，请调整为室内舒适不淋雨 Plan B 路线' }).catch(() => {});
-      loadGoalsAndJourneys();
-      toast('☔ 已动态重排当日室内备选行程');
+    case 'replan-journey-rain': {
+      const updated = await apiPost('/api/journeys/replan', {
+        id: btn.dataset.id,
+        day_index: Number(btn.dataset.day || 1),
+        change_request: '突遇降雨，请调整为室内舒适不淋雨 Plan B 路线'
+      }).catch(err => { toast(err.message); return null; });
+      if (updated) {
+        await loadGoalsAndJourneys();
+        if (btn.dataset.inSheet === '1' && $('dialogSheet').classList.contains('open')) {
+          $('dialogBody').innerHTML = renderJourneyModalHTML(updated.journey || updated);
+        }
+        toast('☔ 已动态重排当日室内备选行程');
+      }
       break;
+    }
+    case 'delete-journey': {
+      const r = await apiDel('/api/journeys?id=' + encodeURIComponent(btn.dataset.id)).catch(err => { toast(err.message); return null; });
+      if (r) {
+        closeSheet('dialogSheet');
+        await loadGoalsAndJourneys();
+        toast('🗑️ 已移除该多日随行计划');
+      }
+      break;
+    }
 
     // Approvals, Takeovers, Share Triage, Emergency Stop & Notifications
     case 'open-s06':
@@ -4413,16 +4609,31 @@ document.addEventListener('click', async e => {
       renderMemoryPanel();
       toast('🗑️ 已删除该条记忆');
       break;
-    case 'decide-mem-proposal':
-      await apiPost(`/api/v1/memories/proposals/${encodeURIComponent(btn.dataset.id)}/decide`, { decision: btn.dataset.decision }).catch(() => {});
-      renderMemoryPanel();
+    case 'decide-mem-proposal': {
+      const dec = btn.dataset.decision;
+      const r = await apiPost(`/api/v1/memories/proposals/${encodeURIComponent(btn.dataset.id)}/decide`, { decision: dec }).catch(err => { toast(err.message); return null; });
+      if (r) {
+        await renderMemoryPanel();
+        toast(dec === 'accept' ? '✓ 已确认并转入正式记忆库' : '已忽略该候选记忆');
+      }
       break;
+    }
     case 'create-custom-agent': {
       const name = $('customAgentName')?.value.trim();
-      if (!name) return;
-      await apiPost('/api/v1/agents', { name, role: 'custom', system_prompt: $('customAgentPrompt')?.value.trim() }).catch(() => {});
-      renderTeamSkillsPanel();
-      toast('✓ 已创建自定义专员');
+      if (!name) { toast('请输入专员名称'); return; }
+      const r = await apiPost('/api/v1/agents', { name, role: 'custom', system_prompt: $('customAgentPrompt')?.value.trim() }).catch(err => { toast(err.message); return null; });
+      if (r) {
+        await renderTeamSkillsPanel();
+        toast('✓ 已创建自定义专员');
+      }
+      break;
+    }
+    case 'delete-custom-agent': {
+      const r = await apiDel(`/api/v1/agents/${encodeURIComponent(btn.dataset.id)}`).catch(err => { toast(err.message); return null; });
+      if (r) {
+        await renderTeamSkillsPanel();
+        toast('🗑️ 已移除自定义专员');
+      }
       break;
     }
     case 'toggle-demo-recorder':
@@ -4667,25 +4878,108 @@ document.addEventListener('change', async e => {
   if (act === 'toggle-auto-speak') {
     state.autoSpeak = !!el.checked;
     localStorage.setItem('xl_speak', state.autoSpeak ? '1' : '0');
+    toast(state.autoSpeak ? '🔊 已开启回复自动播报' : '🔇 已关闭自动播报');
   } else if (act === 'toggle-automation') {
-    await apiPatch(`/api/v1/automations/${encodeURIComponent(el.dataset.id)}`, { enabled: !!el.checked }).catch(() => {});
+    const nextVal = !!el.checked;
+    try {
+      await apiPatch(`/api/v1/automations/${encodeURIComponent(el.dataset.id)}`, { enabled: nextVal });
+      toast(nextVal ? '✓ 自动化规则已启用' : '⏸ 自动化规则已暂停');
+    } catch (err) {
+      el.checked = !nextVal;
+      toast(err.message);
+    }
   } else if (act === 'toggle-agent') {
-    await apiPatch(`/api/v1/agents/${encodeURIComponent(el.dataset.id)}`, { enabled: !!el.checked }).catch(() => {});
+    const nextVal = !!el.checked;
+    try {
+      await apiPatch(`/api/v1/agents/${encodeURIComponent(el.dataset.id)}`, { enabled: nextVal });
+      toast(nextVal ? '✓ 专员角色已启用' : '⏸ 专员角色已暂停');
+    } catch (err) {
+      el.checked = !nextVal;
+      toast(err.message);
+    }
   } else if (act === 'toggle-milestone') {
-    await apiPatch(`/api/v1/goals/${encodeURIComponent(el.dataset.goalId)}`, {
-      milestone_index: Number(el.dataset.idx),
-      status: el.checked ? 'completed' : 'pending'
-    }).catch(() => {});
-    loadGoalsAndJourneys();
-  } else if (act === 'save-privacy-toggles') {
-    await apiPost('/api/v1/profile', {
-      privacy: {
-        allow_training: !!$('privTrain')?.checked,
-        allow_telemetry: !!$('privTelemetry')?.checked,
-        allow_proactive: !!$('privProactive')?.checked
+    const goalId = el.dataset.goalId;
+    const msId = el.dataset.msId || '';
+    const idx = Number(el.dataset.idx);
+    const nextChecked = !!el.checked;
+    const nextState = nextChecked ? 'verified' : 'pending';
+    const targetGoal = state.longGoals.find(x => x.id === goalId);
+    if (targetGoal && Array.isArray(targetGoal.milestones) && targetGoal.milestones[idx]) {
+      targetGoal.milestones[idx].state = nextState;
+      targetGoal.milestones[idx].status = nextChecked ? 'completed' : 'pending';
+      renderGoalsAndJourneys();
+    }
+    try {
+      const res = await apiPatch(`/api/v1/goals/${encodeURIComponent(goalId)}`, {
+        milestone_index: idx,
+        milestone_id: msId,
+        state: nextState,
+        status: nextChecked ? 'completed' : 'pending'
+      });
+      if (res && res.goal) {
+        const gIdx = state.longGoals.findIndex(x => x.id === goalId);
+        if (gIdx >= 0) state.longGoals[gIdx] = res.goal;
+        renderGoalsAndJourneys();
+      } else {
+        await loadGoalsAndJourneys();
       }
-    }).catch(() => {});
-    toast('✓ 隐私偏好已同步');
+      toast(nextChecked ? '✓ 已勾选完成该里程碑' : '↺ 已恢复该里程碑为待推进');
+    } catch (err) {
+      await loadGoalsAndJourneys();
+      toast('更新里程碑失败: ' + err.message);
+    }
+  } else if (act === 'toggle-journey-check') {
+    const jid = el.dataset.journeyId;
+    const cid = el.dataset.checkId;
+    const done = !!el.checked;
+    el.closest('.chk-row')?.classList.toggle('done', done);
+    try {
+      const updated = await apiPost('/api/journeys/checklist', { id: jid, item_id: cid, check_id: cid, done });
+      if (updated && $('dialogSheet').classList.contains('open')) {
+        $('dialogBody').innerHTML = renderJourneyModalHTML(updated);
+      }
+      toast(done ? '✓ 清单项已备齐' : '↺ 清单项已恢复未勾');
+    } catch (err) {
+      el.checked = !done;
+      el.closest('.chk-row')?.classList.toggle('done', !done);
+      toast(err.message);
+    }
+  } else if (act === 'toggle-quiet-hours') {
+    const nextVal = !!el.checked;
+    try {
+      const r = await apiPost('/api/v1/profile', {
+        quiet_enabled: nextVal,
+        dnd_enabled: nextVal,
+        quiet_hours_start: $('quietStartInp')?.value || '22:00',
+        quiet_hours_end: $('quietEndInp')?.value || '08:00',
+        blocked_topics: ($('blockedTopicsInp')?.value || '').split(/[,，]/).map(s => s.trim()).filter(Boolean)
+      });
+      if (r && r.privacy) state.profile.privacy = r.privacy;
+      toast(nextVal ? '🌙 静默免打扰时段已开启' : '🔔 静默免打扰时段已关闭');
+    } catch (err) {
+      el.checked = !nextVal;
+      toast(err.message);
+    }
+  } else if (act === 'save-privacy-toggles') {
+    const allowTrain = !!$('privTrain')?.checked;
+    const allowTelem = !!$('privTelemetry')?.checked;
+    const allowProact = !!$('privProactive')?.checked;
+    try {
+      const r = await apiPost('/api/v1/profile', {
+        privacy: {
+          allow_training: allowTrain,
+          allow_model_training: allowTrain,
+          allow_telemetry: allowTelem,
+          allow_proactive: allowProact,
+          allow_proactive_service: allowProact
+        }
+      });
+      if (r && r.privacy) state.profile.privacy = r.privacy;
+      toast('✓ 隐私偏好已同步保存');
+    } catch (err) {
+      toast(err.message);
+      await renderPrivacyAccountPanel();
+    }
   }
 });
 

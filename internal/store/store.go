@@ -3454,7 +3454,7 @@ func (e *Engine) UpsertCustomAgent(spec AgentRoleSpec) (AgentRoleSpec, error) {
 	}
 	for i := range e.state.Agents {
 		a := &e.state.Agents[i]
-		if a.WorkspaceID == wsID && a.ID == spec.ID {
+		if nonEmptyStore(a.WorkspaceID, "personal") == wsID && a.ID == spec.ID {
 			spec.BuiltIn = a.BuiltIn
 			spec.CreatedAt = a.CreatedAt
 			spec.UpdatedAt = now
@@ -3483,7 +3483,7 @@ func (e *Engine) DeleteCustomAgent(workspaceID, agentID string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for i, a := range e.state.Agents {
-		if a.WorkspaceID == wsID && a.ID == agentID {
+		if nonEmptyStore(a.WorkspaceID, "personal") == wsID && a.ID == agentID {
 			if a.BuiltIn {
 				return fmt.Errorf("%w: built-in specialist role cannot be deleted (pause it instead)", ErrInvalidInput)
 			}
@@ -3642,6 +3642,8 @@ func (e *Engine) UpdateGoalMilestone(workspaceID, goalID, milestoneID, state, li
 		g.ProgressPct = computeGoalProgress(g.Milestones)
 		if g.ProgressPct == 100 && g.Status == "active" {
 			g.Status = "completed"
+		} else if g.ProgressPct < 100 && g.Status == "completed" {
+			g.Status = "active"
 		}
 		g.UpdatedAt = now
 		_ = e.saveLocked()
@@ -3678,6 +3680,25 @@ func (e *Engine) AppendGoalReview(workspaceID, goalID string, rev GoalReviewEntr
 		}
 	}
 	return nil, ErrNotFound
+}
+
+func (e *Engine) DeleteLongTermGoal(workspaceID, goalID string) error {
+	wsID, err := e.ResolveWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for i, g := range e.state.LongGoals {
+		if g.ID == goalID {
+			if err := e.VerifyWorkspaceMatch(wsID, g.WorkspaceID, "goal", goalID); err != nil {
+				return err
+			}
+			e.state.LongGoals = append(e.state.LongGoals[:i], e.state.LongGoals[i+1:]...)
+			return e.saveLocked()
+		}
+	}
+	return ErrNotFound
 }
 
 func (e *Engine) CreateProactiveSuggestion(sug ProactiveSuggestion) (*ProactiveSuggestion, error) {

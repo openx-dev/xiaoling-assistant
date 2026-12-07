@@ -164,6 +164,7 @@ func (c *Console) handleJourneyChecklist(w http.ResponseWriter, r *http.Request)
 	var body struct {
 		ID       string `json:"id"`
 		ItemID   string `json:"item_id"`
+		CheckID  string `json:"check_id"`
 		Done     bool   `json:"done"`
 		AddText  string `json:"add_text"`
 		Category string `json:"category"`
@@ -176,7 +177,7 @@ func (c *Console) handleJourneyChecklist(w http.ResponseWriter, r *http.Request)
 	if strings.TrimSpace(body.AddText) != "" {
 		updated = c.store.AddJourneyChecklistItem(body.ID, body.AddText, body.Category)
 	} else {
-		updated = c.store.ToggleJourneyChecklist(body.ID, body.ItemID, body.Done)
+		updated = c.store.ToggleJourneyChecklist(body.ID, nonEmptyV1(body.ItemID, body.CheckID), body.Done)
 	}
 	if updated == nil {
 		writeJSON(w, r, http.StatusNotFound, map[string]any{"error": "计划不存在"})

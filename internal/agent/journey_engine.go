@@ -394,13 +394,13 @@ func (o *Orchestrator) CreateAndBootstrapJourney(
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			wctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+			wctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 			defer cancel()
 			wx, _ = o.kb.GetWeather(wctx, inReq.Destination)
 		}()
 		go func() {
 			defer wg.Done()
-			sctx, cancel := context.WithTimeout(ctx, 9*time.Second)
+			sctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 			defer cancel()
 			q := inReq.Destination + " 旅游攻略 必去景点 地道美食 避坑"
 			if inReq.Kind == "business_trip" {
