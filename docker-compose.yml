@@ -1,0 +1,57 @@
+services:
+  xiaoling-cloud:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: xiaoling-cloud
+    restart: unless-stopped
+    command:
+      - "-mode"
+      - "cloud"
+      - "-listen"
+      - "0.0.0.0:18765"
+      - "-root"
+      - "/data"
+      - "-cors-origins"
+      - "${XIAOLING_CORS_ORIGINS:-*}"
+    environment:
+      TZ: "${TZ:-Asia/Shanghai}"
+      XIAOLING_DEPLOY_MODE: "cloud"
+      XIAOLING_CORS_ORIGINS: "${XIAOLING_CORS_ORIGINS:-*}"
+      XIAOLING_CLOUD_LLM_PROVIDER: "${XIAOLING_CLOUD_LLM_PROVIDER:-}"
+      XIAOLING_CLOUD_LLM_BASE_URL: "${XIAOLING_CLOUD_LLM_BASE_URL:-}"
+      XIAOLING_CLOUD_LLM_MODEL: "${XIAOLING_CLOUD_LLM_MODEL:-}"
+      XIAOLING_CLOUD_LLM_API_KEY: "${XIAOLING_CLOUD_LLM_API_KEY:-}"
+    ports:
+      - "${XIAOLING_HTTP_BIND:-127.0.0.1:18765}:18765"
+    volumes:
+      - xiaoling_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:18765/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: xiaoling-caddy
+    restart: unless-stopped
+    depends_on:
+      xiaoling-cloud:
+        condition: service_healthy
+    environment:
+      XIAOLING_DOMAIN: "${XIAOLING_DOMAIN:-localhost}"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  xiaoling_data:
+  caddy_data:
+  caddy_config:

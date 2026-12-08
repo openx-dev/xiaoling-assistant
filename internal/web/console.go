@@ -34,7 +34,7 @@ import (
 )
 
 const EngineVersion = "7.0.0"
-const EngineBuildID = "v7.0.5-interactions-verified"
+const EngineBuildID = "v7.1.0-hybrid-cloud-verified"
 
 //go:embed assets/index.html
 var consoleHTML []byte
@@ -43,6 +43,8 @@ type Console struct {
 	startedAt    time.Time
 	listenAddr   string
 	rootDir      string
+	deployMode   string
+	corsOrigins  string
 	store        *store.Engine
 	intel        *intel.Engine
 	workstation  *workstation.Manager
@@ -71,6 +73,7 @@ func NewConsole(
 		startedAt:    time.Now(),
 		listenAddr:   listenAddr,
 		rootDir:      rootDir,
+		deployMode:   "local",
 		store:        st,
 		intel:        in,
 		workstation:  ws,
@@ -155,6 +158,11 @@ func (c *Console) GuardMiddleware(next http.Handler) http.Handler {
 
 func (c *Console) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/healthz", c.handleHealth)
+	mux.HandleFunc("/manifest.json", ServePWAManifest)
+	mux.HandleFunc("/sw.js", ServePWAServiceWorker)
+	mux.HandleFunc("/icon.svg", ServePWAIconSVG)
+	mux.HandleFunc("/apple-touch-icon.png", ServePWAAppleTouchIconPNG)
+	mux.HandleFunc("/favicon.ico", ServePWAAppleTouchIconPNG)
 	c.registerV1Routes(mux)
 	mux.HandleFunc("/api/status", c.handleStatus)
 	mux.HandleFunc("/api/home/overview", c.handleHomeOverview)
@@ -198,6 +206,7 @@ func (c *Console) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"service":          "xiaoling-agent",
 		"version":          EngineVersion,
 		"build_id":         EngineBuildID,
+		"deploy_mode":      c.DeployMode(),
 		"active_runs":      c.ActiveRunCount(),
 		"pid":              os.Getpid(),
 		"arch":             runtime.GOOS + "/" + runtime.GOARCH,
@@ -208,7 +217,7 @@ func (c *Console) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *Console) handleInternalNetSync(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRemote(r.RemoteAddr) {
+	if c.DeployMode() == "cloud" || !isLoopbackRemote(r.RemoteAddr) {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -239,7 +248,7 @@ func (c *Console) handleInternalNetSync(w http.ResponseWriter, r *http.Request) 
 }
 
 func (c *Console) handleInternalShutdown(w http.ResponseWriter, r *http.Request) {
-	if !isLoopbackRemote(r.RemoteAddr) || r.Method != http.MethodPost {
+	if c.DeployMode() == "cloud" || !isLoopbackRemote(r.RemoteAddr) || r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -1177,6 +1186,9 @@ func writeJSON(w http.ResponseWriter, r *http.Request, status int, v any) {
 }
 
 func setLocalCORS(w http.ResponseWriter, r *http.Request) {
+	if w.Header().Get("Access-Control-Allow-Origin") != "" {
+		return
+	}
 	if r != nil {
 		origin := r.Header.Get("Origin")
 		if strings.HasPrefix(origin, "http://127.0.0.1:") || strings.HasPrefix(origin, "http://localhost:") {
@@ -1193,7 +1205,7 @@ func (c *Console) handleIndexHTML(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if isLoopbackRemote(r.RemoteAddr) && c.store != nil {
+	if c.DeployMode() != "cloud" && isLoopbackRemote(r.RemoteAddr) && c.store != nil {
 		http.SetCookie(w, &http.Cookie{
 			Name:     "xl_session",
 			Value:    c.store.GetAuthToken(),

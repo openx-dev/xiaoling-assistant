@@ -11,6 +11,7 @@ import android.app.job.JobScheduler;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.net.ConnectivityManager;
 import android.net.LinkProperties;
@@ -61,6 +62,11 @@ public class MuseGrokDaemonService extends Service {
     public static final String DAEMON_LISTEN_ADDR = "127.0.0.1:18765";
     public static final String DAEMON_BASE_URL = "http://" + DAEMON_LISTEN_ADDR;
 
+    public static final String CONN_PREFS_NAME = "xiaoling_conn_prefs";
+    public static final String PREF_CONN_MODE = "conn_mode";
+    public static final String PREF_REMOTE_URL = "remote_url";
+    public static final String PREF_CLOUD_AUTH_TOKEN = "cloud_auth_token";
+
     public static final String ACTION_RUN_DUE_TRACKERS = "com.musegrok.localnode.ACTION_RUN_DUE_TRACKERS";
     public static final String ACTION_SYNC_NETWORK = "com.musegrok.localnode.ACTION_SYNC_NETWORK";
     public static final String ACTION_HOLD_SHORT_WAKE = "com.musegrok.localnode.ACTION_HOLD_SHORT_WAKE";
@@ -103,11 +109,59 @@ public class MuseGrokDaemonService extends Service {
     private final ExecutorService workerExec = Executors.newSingleThreadExecutor();
     private ConnectivityManager.NetworkCallback netCallback;
 
+    public static boolean isRemoteCloudMode(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(CONN_PREFS_NAME, Context.MODE_PRIVATE);
+            String mode = sp.getString(PREF_CONN_MODE, "local");
+            String remoteUrl = sp.getString(PREF_REMOTE_URL, "");
+            return "remote".equalsIgnoreCase(mode) && remoteUrl != null && !remoteUrl.trim().isEmpty();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static void cancelAllLocalSchedules(Context ctx) {
+        reconcileActiveRunWakeLock(ctx, 0, true, true);
+        if (ctx == null) return;
+        try {
+            JobScheduler js = ctx.getSystemService(JobScheduler.class);
+            if (js != null) {
+                js.cancel(TRACKER_JOB_ID);
+                js.cancel(ACTIVE_RUN_JOB_ID);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            AlarmManager am = ctx.getSystemService(AlarmManager.class);
+            if (am != null) {
+                Intent i = new Intent(ctx, TrackerAlarmReceiver.class);
+                i.setAction(ACTION_RUN_DUE_TRACKERS);
+                PendingIntent pi = PendingIntent.getBroadcast(
+                        ctx, ALARM_REQ_CODE, i,
+                        PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE
+                );
+                if (pi != null) {
+                    am.cancel(pi);
+                    pi.cancel();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
         ensureChannels(this);
         startForegroundCompat(lastKnownActiveRuns);
+        if (isRemoteCloudMode(this)) {
+            running = false;
+            cancelAllLocalSchedules(this);
+            stopForeground(true);
+            stopSelf();
+            return;
+        }
         running = true;
 
         importExternalBootstrapIfPresent(this);
@@ -124,6 +178,13 @@ public class MuseGrokDaemonService extends Service {
         // Strictly invoke startForegroundCompat() on EVERY onStartCommand path for Android 16 (targetSdk 36)
         ensureChannels(this);
         startForegroundCompat(lastKnownActiveRuns);
+        if (isRemoteCloudMode(this)) {
+            running = false;
+            cancelAllLocalSchedules(this);
+            stopForeground(true);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         schedulePeriodicJob(this);
 
         final String act = intent != null ? intent.getAction() : null;
@@ -532,7 +593,7 @@ public class MuseGrokDaemonService extends Service {
             try {
                 HealthState hs = checkEngineHealth(this);
                 boolean childAlive = (childProcess != null && childProcess.isAlive());
-                boolean versionMatch = hs.healthy && (EXPECTED_VERSION.equals(hs.version) || hs.version.startsWith("7.0"));
+                boolean versionMatch = hs.healthy && (EXPECTED_VERSION.equals(hs.version) || hs.version.startsWith("7."));
                 boolean buildMatch = spawnedBuildId.isEmpty() || hs.buildId.isEmpty() || spawnedBuildId.equals(hs.buildId);
 
                 if (childAlive && hs.healthy && versionMatch && buildMatch) {
@@ -791,6 +852,10 @@ public class MuseGrokDaemonService extends Service {
      * categorized VISIBILITY_PRIVATE notifications with deep-links.
      */
     public static int runDueTrackersSync(Context ctx, String triggerSource) {
+        if (isRemoteCloudMode(ctx)) {
+            cancelAllLocalSchedules(ctx);
+            return 30;
+        }
         PowerManager.WakeLock wl = acquireShortWakeLock(ctx, 60_000L, "Xiaoling::DueTrackerRun");
         int nextDue = 15;
         HttpURLConnection conn = null;
@@ -965,6 +1030,7 @@ public class MuseGrokDaemonService extends Service {
     }
 
     public static void scheduleNextIdleAlarm(Context ctx, int minutes) {
+        if (isRemoteCloudMode(ctx)) return;
         try {
             AlarmManager am = ctx.getSystemService(AlarmManager.class);
             if (am == null) return;
@@ -983,6 +1049,7 @@ public class MuseGrokDaemonService extends Service {
     }
 
     public static void schedulePeriodicJob(Context ctx) {
+        if (isRemoteCloudMode(ctx)) return;
         try {
             JobScheduler js = ctx.getSystemService(JobScheduler.class);
             if (js == null) return;
@@ -1049,6 +1116,20 @@ public class MuseGrokDaemonService extends Service {
         workerExec.shutdownNow();
         if (childProcess != null && childProcess.isAlive()) {
             childProcess.destroy();
+        }
+        if (isRemoteCloudMode(this)) {
+            final Context appCtx = getApplicationContext();
+            new Thread(() -> {
+                HttpURLConnection conn = null;
+                try {
+                    conn = openLoopbackConnection(appCtx, "/api/internal/shutdown", 700, 700);
+                    conn.setRequestMethod("POST");
+                    conn.getResponseCode();
+                } catch (Exception ignored) {
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }, "xiaoling-remote-stop-local").start();
         }
         super.onDestroy();
     }

@@ -37,6 +37,10 @@
 | :---: | :---: | :---: | :---: |
 | ![事务](./docs/screenshots/05_tasks_runs.png) | ![自动化](./docs/screenshots/06_tasks_automations.png) | ![记忆](./docs/screenshots/08_memory_panel.png) | ![模型与账本](./docs/screenshots/09_models_byok_ledger.png) |
 
+| 云端多租户独立空间登录 (`Cloud Auth`) | 跨品牌一键 BYOK 预设 (`1-Tap BYOK`) | 端云双模切换与跨品牌保活 (`Hybrid Mode`) |
+| :---: | :---: | :---: |
+| ![云端登录](./docs/screenshots/v71_cloud_login.png) | ![一键BYOK](./docs/screenshots/v71_byok_presets.png) | ![双模切换](./docs/screenshots/v71_hybrid_mode_panel.png) |
+
 ---
 
 ## 三、核心能力矩阵（对标 Grok Bot × Meta Muse）
@@ -90,14 +94,33 @@ make apk
 make install
 ```
 
-### 方式 C：运行全量单元测试与 36 项安全红队验收套件
+### 方式 C：云端 Docker 多租户部署（支持多用户物理隔离 + Android 远端连接 + iOS PWA）
+
+支持一套代码无缝覆盖**三种商业/极客部署形态**：
+1. **StepX 手机独立免密运行**：默认 `local` 模式，自动探测本机 `:18792` 网关，开箱即用、100% 离线主权；
+2. **全品牌 Android 手机（小米/华为/OPPO/vivo/荣耀/三星/Pixel）独立运行**：同一 APK 直接安装，自动识别非 StepX 环境并提供 DeepSeek / 硅基流动 / 阿里云百炼 / OpenAI / Claude / Gemini **一键 BYOK 预设**与**跨品牌后台无限制电池保活引导**，数据 100% 不出手机；
+3. **远端云服务器多租户部署（支持多端同步与 iPhone/iPad Safari 添加到主屏幕独立 PWA）**：每个注册账号在服务端 `<root>/tenants/<user_id>/` 拥有物理隔离的记忆库、任务状态机与 `AES-256-GCM` 保险箱；Android 客户端可在「我的 → 账号资料与隐私数据 → 部署架构与跨品牌运行模式」中一键填入远端域名并自动停用本机后台守护进程（省电免杀后台，同时保留离线语音、系统分享与指纹核验原生能力）。
 
 ```bash
-# 运行 15 个 Go 后端核心包的竞态检测单元测试
+# 1. 复制云端环境变量模板并按需填入云端默认大模型 Key（可选，用户也可各自 BYOK）
+cp .env.cloud.example .env
+
+# 2. 一键构建并启动云端多租户容器（含 Caddy HTTPS / SSE 零缓冲反代）
+docker compose up -d --build
+
+# 3. 或直接以二进制启动云端多租户模式：
+go run ./cmd/musegrokd -mode cloud -listen 0.0.0.0:18765 -root ./.xiaoling-cloud -cors-origins "*"
+```
+
+### 方式 D：运行全量单元测试、多租户隔离审计与 36 项安全红队验收套件
+
+```bash
+# 运行 16 个 Go 后端核心包（含 internal/tenant 多租户隔离）的竞态检测单元测试
 make test
 
-# 自动拉起隔离沙箱守护进程，执行 AT-01..AT-10 十大硬门禁 + 三大端到端旅程 + 四项安全红队攻击测试
-make qa-suite
+# 运行 36 项 V7 核心验收与红蓝对抗门禁 + 11 项 UI 交互持久化测试 + 12 项云端多租户物理隔离测试
+python3 scripts/v7_acceptance_suite.py
+python3 scripts/v7_cloud_multitenant_audit.py
 ```
 
 ---

@@ -4,7 +4,14 @@
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"/>
 <meta name="color-scheme" content="dark light"/>
-<title>小灵助理 V7.0 · XiaoLing Agent OS</title>
+<meta name="theme-color" content="#090D16"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="小灵助理"/>
+<link rel="manifest" href="/manifest.json"/>
+<link rel="icon" href="/icon.svg"/>
+<link rel="apple-touch-icon" href="/icon.svg"/>
+<title>小灵助理 V7.1 · XiaoLing Hybrid Agent OS</title>
 <style>
 :root{
   color-scheme:dark;
@@ -727,6 +734,17 @@ body.kb .bottom-nav{display:none}
               </div>
             </div>
 
+            <!-- Cross-Brand Non-StepX BYOK 1-Tap Setup Card -->
+            <div class="card warn-card" id="todayByokSetupCard" style="display:none;padding:11px 13px">
+              <div class="row-wrap" style="justify-content:space-between;align-items:center;gap:8px">
+                <div class="grow" style="min-width:200px">
+                  <div style="font-size:13.3px;font-weight:800">🔑 检测到非 StepX 本机网关环境 · 一键配置大模型密钥即可满血使用</div>
+                  <div style="font-size:11.5px;color:var(--text2);margin-top:3px;line-height:1.45">支持 DeepSeek、硅基流动、阿里云百炼 Qwen、OpenAI、Claude、Gemini 一键预填，密钥本机/租户加密保护。</div>
+                </div>
+                <button class="btn sm ai" data-action="open-me-panel" data-panel="models">⚡ 一键配置密钥</button>
+              </div>
+            </div>
+
             <!-- 1. Pinned Pending Approvals (WAIT_APPROVAL) & Human Takeovers (WAIT_EXTERNAL) -->
             <div id="todayPinnedAlerts"></div>
 
@@ -1076,19 +1094,19 @@ body.kb .bottom-nav{display:none}
                 </div>
               </button>
 
-              <button class="hub-tile" style="padding:12px 13px;min-height:74px" data-action="open-me-panel" data-panel="models" data-me-keywords="模型路由 BYOK StepX OpenAI Claude Gemini 预算 账本 budget ledger 探测 S12">
+              <button class="hub-tile" style="padding:12px 13px;min-height:74px" data-action="open-me-panel" data-panel="models" data-me-keywords="模型路由 BYOK StepX DeepSeek SiliconFlow Qwen OpenAI Claude Gemini 预设 预算 账本 budget ledger 探测 S12">
                 <div class="hub-ico" style="background:rgba(37,99,235,.16)">⚡</div>
                 <div class="grow">
                   <div class="lt" data-i18n="hub_models_t">大模型配置与预算账本</div>
-                  <div class="ls" id="hubModelsSub">StepX 本机免密 · 第三方模型接入 · 花费上限</div>
+                  <div class="ls" id="hubModelsSub">主流大模型一键预设 · StepX 免密 · 花费上限</div>
                 </div>
               </button>
 
-              <button class="hub-tile" style="padding:12px 13px;min-height:74px" data-action="open-me-panel" data-panel="privacy" data-me-keywords="账户 隐私 时区 timezone 会话 sessions 入驻向导 全量导出 注销销毁 wipe S01">
+              <button class="hub-tile" style="padding:12px 13px;min-height:74px" data-action="open-me-panel" data-panel="privacy" data-me-keywords="账户 隐私 云端 远端 跨品牌 保活 电池 iOS PWA 时区 timezone 会话 sessions 入驻向导 全量导出 注销销毁 wipe S01">
                 <div class="hub-ico" style="background:rgba(239,68,68,.14)">🛡️</div>
                 <div class="grow">
                   <div class="lt" data-i18n="hub_privacy_t">账号资料与隐私数据</div>
-                  <div class="ls" id="hubPrivSub">时区设置 · 登录设备管理 · 全量导出与清除</div>
+                  <div class="ls" id="hubPrivSub">本机/云端双模切换 · 跨品牌保活 · 导出与清除</div>
                 </div>
               </button>
             </div>
@@ -1370,6 +1388,51 @@ body.kb .bottom-nav{display:none}
   </div>
 </div>
 
+<!-- 11. CLOUD MULTI-TENANT LOGIN / REGISTER SOVEREIGN SHEET -->
+<div class="mask" id="cloudAuthSheet">
+  <div class="sheet" role="dialog" aria-labelledby="cloudAuthTitle">
+    <div class="sheet-grab"><i></i></div>
+    <div class="sheet-h">
+      <b id="cloudAuthTitle">☁️ 登录 / 注册小灵云端主权空间</b>
+      <button class="ibtn" id="btnCloseCloudAuth" style="min-height:36px;min-width:36px;display:none" data-action="close-cloud-auth">✕</button>
+    </div>
+    <div class="sheet-b">
+      <div class="card hi" style="padding:11px 13px;margin-bottom:11px">
+        <div style="font-size:13px;font-weight:800">🛡️ 物理级多租户隔离 · 跨端实时同步</div>
+        <div style="font-size:11.6px;color:var(--text2);margin-top:3px;line-height:1.5">每个云端账号拥有独立隔离的加密记忆库、后台任务状态机、AES-256-GCM 凭据保险箱与文档空间，支持 Android、iPhone/iPad (PWA) 与桌面浏览器无缝协同。</div>
+      </div>
+
+      <div class="seg" id="cloudAuthSeg">
+        <button class="on" data-action="switch-cloud-auth-tab" data-tab="login">登录已有账号</button>
+        <button data-action="switch-cloud-auth-tab" data-tab="register">注册独立新空间</button>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:9px">
+        <div>
+          <div style="font-size:11.5px;font-weight:700;color:var(--muted);margin-bottom:4px">用户名 Username</div>
+          <input class="inp" id="cloudAuthUsername" autocomplete="username" autocapitalize="none" placeholder="3-32 位字母、数字或下划线（如 alex）"/>
+        </div>
+        <div id="cloudAuthNickWrap" style="display:none">
+          <div style="font-size:11.5px;font-weight:700;color:var(--muted);margin-bottom:4px">显示昵称 Display Name</div>
+          <input class="inp" id="cloudAuthDisplayName" autocomplete="name" placeholder="小灵对您的称呼（如：Alex / 机主）"/>
+        </div>
+        <div>
+          <div style="font-size:11.5px;font-weight:700;color:var(--muted);margin-bottom:4px">安全密码 Password</div>
+          <input class="inp" id="cloudAuthPassword" type="password" autocomplete="current-password" placeholder="至少 6 位登录密码（PBKDF2-SHA256 强哈希存储）"/>
+        </div>
+      </div>
+
+      <div id="cloudAuthError" style="display:none;margin-top:10px;padding:9px 11px;border-radius:11px;background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.45);color:var(--danger);font-size:12.2px;font-weight:700"></div>
+
+      <button class="btn ai touch" id="btnSubmitCloudAuth" style="width:100%;margin-top:13px" data-action="submit-cloud-auth">🔐 登录云端主权空间</button>
+
+      <div id="cloudAuthLocalFallbackWrap" style="display:none;margin-top:10px">
+        <button class="btn sm sec" style="width:100%" data-action="fallback-local-from-auth">📱 暂不登录云端，切回手机本机离线独立模式</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 <audio id="ttsAudio" preload="none" style="display:none"></audio>
 
@@ -1560,6 +1623,17 @@ const DEFAULT_SCENE_TEMPLATES = [
   {id:'tpl_life_admin', icon:'🏡', title:'生活事务', en:'Life Concierge', desc:'家庭账单归档、重要纪念日提醒、体检/续费周期安排', connector:'calendar,workspace_files', prompt:'帮我建立家庭月度固定开支核对表 XLSX，并规划重要证件续期与年度体检提醒事项。'}
 ];
 
+// Cross-Brand 1-Tap BYOK Provider Presets (for non-StepX phones & cloud BYOK)
+const BYOK_PRESETS = [
+  { id: 'deepseek', label: 'DeepSeek 官方', deployMode: 'byok', provider: 'openai', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  { id: 'siliconflow', label: '硅基流动 SiliconFlow', deployMode: 'byok', provider: 'openai', baseUrl: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3' },
+  { id: 'qwen', label: '阿里云百炼 Qwen', deployMode: 'byok', provider: 'openai', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus' },
+  { id: 'openai', label: 'OpenAI', deployMode: 'byok', provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+  { id: 'anthropic', label: 'Anthropic Claude', deployMode: 'byok', provider: 'anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-3-7-sonnet-latest' },
+  { id: 'gemini', label: 'Google Gemini', deployMode: 'byok', provider: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com', model: 'gemini-2.5-flash' },
+  { id: 'stepx', label: 'StepX 本机免密', deployMode: 'stepx_local', provider: 'stepx_builtin', baseUrl: 'http://127.0.0.1:18792/v1', model: 'deepseek-v4.1-flash-adaptive' }
+];
+
 // ==================== APPLICATION STATE ====================
 const state = {
   lang: localStorage.getItem('xl_v7_lang') || 'zh-CN',
@@ -1568,6 +1642,15 @@ const state = {
     : (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches),
   fontLg: localStorage.getItem('xl_font_lg') === '1',
   autoSpeak: localStorage.getItem('xl_speak') === '1',
+  cloudToken: localStorage.getItem('xl_v7_cloud_token') || '',
+  deployMode: 'local',
+  authRequired: false,
+  authenticated: true,
+  cloudUser: null,
+  stepxGatewayDetected: true,
+  needsByokSetup: false,
+  cloudAuthTab: 'login',
+  pendingShellConnMode: '',
   workspaceId: localStorage.getItem('xl_v7_ws') || 'personal',
   workspaces: [
     {id:'personal', name:'个人空间', icon:'🏠'},
@@ -1632,11 +1715,172 @@ function toast(msg) {
   toast._tm = setTimeout(() => { el.style.display = 'none'; }, 2600);
 }
 
-// ==================== API CLIENT (WORKSPACE-SCOPED + STANDARD ERROR ENVELOPE) ====================
+// ==================== CLOUD AUTH & API CLIENT (WORKSPACE-SCOPED + STANDARD ERROR ENVELOPE) ====================
+function setCloudAuthToken(tok) {
+  const clean = String(tok || '').trim();
+  state.cloudToken = clean;
+  if (clean) localStorage.setItem('xl_v7_cloud_token', clean);
+  else localStorage.removeItem('xl_v7_cloud_token');
+  const N = getNative();
+  if (N && N.syncCloudAuthToken) {
+    try { N.syncCloudAuthToken(clean); } catch (_) {}
+  }
+}
+
+function appendAccessTokenQuery(url) {
+  if (!state.cloudToken || !url) return url;
+  if (/[?&]access_token=/.test(url)) return url;
+  return url + (url.includes('?') ? '&' : '?') + 'access_token=' + encodeURIComponent(state.cloudToken);
+}
+
+function getNativeConnConfig() {
+  const N = getNative();
+  if (N && N.getConnectionConfig) {
+    try {
+      const cfg = JSON.parse(N.getConnectionConfig() || '{}');
+      if (cfg && typeof cfg === 'object') return cfg;
+    } catch (_) {}
+  }
+  return null;
+}
+
+function updateHybridEnvironmentStatus(payload) {
+  if (!payload || typeof payload !== 'object') return;
+  if (payload.deploy_mode) state.deployMode = payload.deploy_mode;
+  if (typeof payload.auth_required === 'boolean') state.authRequired = payload.auth_required;
+  if (typeof payload.authenticated === 'boolean') state.authenticated = payload.authenticated;
+  if ('user' in payload) state.cloudUser = payload.user || null;
+  if (typeof payload.stepx_gateway_detected === 'boolean') state.stepxGatewayDetected = payload.stepx_gateway_detected;
+  if (typeof payload.needs_byok_setup === 'boolean') state.needsByokSetup = payload.needs_byok_setup;
+
+  const byokCard = $('todayByokSetupCard');
+  if (byokCard) {
+    byokCard.style.display = state.needsByokSetup ? 'block' : 'none';
+  }
+  const railBox = $('railHealthBox');
+  if (railBox) {
+    if (state.deployMode === 'cloud') {
+      const uLbl = state.cloudUser ? ` (${state.cloudUser.display_name || state.cloudUser.username})` : '';
+      railBox.textContent = `☁️ Cloud Multi-Tenant Ready${uLbl}`;
+    } else {
+      railBox.textContent = state.stepxGatewayDetected
+        ? '🟢 StepX Local Loopback Ready'
+        : '📱 Local Sovereign Mode (BYOK)';
+    }
+  }
+}
+
+function setCloudAuthTabUI(tab) {
+  state.cloudAuthTab = tab === 'register' ? 'register' : 'login';
+  document.querySelectorAll('#cloudAuthSeg button').forEach(b => {
+    b.classList.toggle('on', b.dataset.tab === state.cloudAuthTab);
+  });
+  const nickWrap = $('cloudAuthNickWrap');
+  if (nickWrap) nickWrap.style.display = state.cloudAuthTab === 'register' ? 'block' : 'none';
+  const pwdInp = $('cloudAuthPassword');
+  if (pwdInp) pwdInp.setAttribute('autocomplete', state.cloudAuthTab === 'register' ? 'new-password' : 'current-password');
+  const submitBtn = $('btnSubmitCloudAuth');
+  if (submitBtn) {
+    submitBtn.textContent = state.cloudAuthTab === 'register'
+      ? '✨ 注册并进入独立云端空间'
+      : '🔐 登录云端主权空间';
+  }
+  const errEl = $('cloudAuthError');
+  if (errEl) errEl.style.display = 'none';
+}
+
+function openCloudAuthSheet(defaultTab) {
+  if (defaultTab) setCloudAuthTabUI(defaultTab);
+  else setCloudAuthTabUI(state.cloudAuthTab || 'login');
+  const closeBtn = $('btnCloseCloudAuth');
+  if (closeBtn) {
+    closeBtn.style.display = (!state.authRequired || state.authenticated) ? 'inline-flex' : 'none';
+  }
+  const fbWrap = $('cloudAuthLocalFallbackWrap');
+  const N = getNative();
+  if (fbWrap) {
+    const cfg = getNativeConnConfig();
+    fbWrap.style.display = (N && N.switchConnectionMode && cfg && cfg.mode === 'remote') ? 'block' : 'none';
+  }
+  openSheet('cloudAuthSheet');
+}
+
+async function checkCloudAuthStatus(autoOpenSheet = true) {
+  try {
+    const st = await apiFetch('/api/v1/auth/status', { method: 'GET', skipAuthPrompt: true });
+    updateHybridEnvironmentStatus(st);
+    if (st && st.auth_required && !st.authenticated) {
+      if (autoOpenSheet) openCloudAuthSheet('login');
+      return false;
+    }
+    return true;
+  } catch (_) {
+    return true;
+  }
+}
+
+async function submitCloudAuthForm() {
+  const isReg = state.cloudAuthTab === 'register';
+  const username = ($('cloudAuthUsername')?.value || '').trim();
+  const displayName = ($('cloudAuthDisplayName')?.value || '').trim();
+  const password = $('cloudAuthPassword')?.value || '';
+  const errEl = $('cloudAuthError');
+  const showErr = msg => {
+    if (errEl) {
+      errEl.textContent = '⚠️ ' + msg;
+      errEl.style.display = 'block';
+    } else {
+      toast(msg);
+    }
+  };
+  if (username.length < 3) { showErr('请输入至少 3 位用户名（字母、数字或下划线）'); return; }
+  if (password.length < 6) { showErr('密码长度至少需要 6 位'); return; }
+
+  const btn = $('btnSubmitCloudAuth');
+  if (btn) btn.disabled = true;
+  if (errEl) errEl.style.display = 'none';
+
+  try {
+    const endpoint = isReg ? '/api/v1/auth/register' : '/api/v1/auth/login';
+    const body = isReg
+      ? { username, password, display_name: displayName || username }
+      : { username, password };
+    const res = await apiFetch(endpoint, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      skipAuthPrompt: true
+    });
+    if (res && res.token) {
+      setCloudAuthToken(res.token);
+    }
+    state.authenticated = true;
+    state.cloudUser = (res && res.user) || { username, display_name: displayName || username };
+    if ($('cloudAuthPassword')) $('cloudAuthPassword').value = '';
+    closeSheet('cloudAuthSheet');
+
+    await checkCloudAuthStatus(false);
+    apiGet('/api/v1/templates').then(tRes => {
+      const list = tRes.templates || tRes.items || (Array.isArray(tRes) ? tRes : []);
+      if (list.length >= 12) { state.templates = list; renderSceneTemplates(); }
+    }).catch(() => {});
+    await refreshToday();
+    connectIncrementalEvents();
+    if (state.activeTab === 'me') refreshMeOverview();
+    toast(isReg ? `✨ 独立云端空间已就绪，欢迎 ${state.cloudUser.display_name || username}` : `☁️ 欢迎回来，${state.cloudUser.display_name || username}`);
+  } catch (err) {
+    showErr(err.message || (isReg ? '注册失败，请检查用户名格式' : '用户名或密码不正确'));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function apiFetch(path, opts = {}) {
   const headers = Object.assign({
     'X-Workspace-ID': state.workspaceId || 'personal'
   }, opts.headers || {});
+  if (state.cloudToken && !headers['Authorization']) {
+    headers['Authorization'] = 'Bearer ' + state.cloudToken;
+  }
   if (opts.body && !(opts.body instanceof FormData) && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
@@ -1653,6 +1897,12 @@ async function apiFetch(path, opts = {}) {
     const errObj = (data && data.error && typeof data.error === 'object')
       ? data.error
       : { code: 'HTTP_' + resp.status, display_message: (data && (data.error || data.message)) || ('HTTP ' + resp.status) };
+    if (resp.status === 401 && !opts.skipAuthPrompt && !String(path).startsWith('/api/v1/auth/')) {
+      if (errObj.code === 'AUTH_REQUIRED' || state.deployMode === 'cloud' || state.authRequired) {
+        state.authenticated = false;
+        checkCloudAuthStatus(true).catch(() => {});
+      }
+    }
     const e = new Error(errObj.display_message || errObj.code || 'Request failed');
     e.status = resp.status;
     e.code = errObj.code;
@@ -1812,7 +2062,11 @@ window.handleAppBack = function() {
   const openMasks = Array.from(document.querySelectorAll('.mask.open'))
     .sort((a, b) => (Number(a.style.zIndex || 60) - Number(b.style.zIndex || 60)));
   if (openMasks.length > 0) {
-    closeSheet(openMasks[openMasks.length - 1].id);
+    const topId = openMasks[openMasks.length - 1].id;
+    if (topId === 'cloudAuthSheet' && state.authRequired && !state.authenticated) {
+      return false;
+    }
+    closeSheet(topId);
     return true;
   }
   if (state.activeTab !== 'today') {
@@ -1953,6 +2207,7 @@ function renderSceneTemplates() {
 async function refreshToday() {
   try {
     const d = await apiGet('/api/v1/today');
+    updateHybridEnvironmentStatus(d);
     state.emergencyStopped = !!d.emergency_stopped;
     $('estopBanner').classList.toggle('show', state.emergencyStopped);
 
@@ -2948,17 +3203,22 @@ function renderGoalsAndJourneys() {
 // ==================== TAB 4: 我的 ME & SOVEREIGN SUB-PANELS (S01, S07..S09, S11..S12) ====================
 async function refreshMeOverview() {
   try {
-    const [hz, prof, perms] = await Promise.all([
+    const [hz, prof, perms, authSt] = await Promise.all([
       apiGet('/healthz').catch(() => ({})),
       apiGet('/api/v1/profile').catch(() => ({})),
-      apiGet('/api/v1/permissions').catch(() => ({}))
+      apiGet('/api/v1/permissions').catch(() => ({})),
+      apiFetch('/api/v1/auth/status', { method: 'GET', skipAuthPrompt: true }).catch(() => null)
     ]);
+    if (authSt) updateHybridEnvironmentStatus(authSt);
     state.profile = Object.assign(state.profile, prof);
     state.emergencyStopped = !!perms.emergency_stopped;
     $('estopBanner').classList.toggle('show', state.emergencyStopped);
     updateWorkspaceLabels();
     if ($('meDaemonMeta')) {
-      $('meDaemonMeta').textContent = `守护引擎 V${hz.version || '7.0.0'} 在线 · 活跃任务 ${hz.active_runs || 0} · 空间隔离与凭据保险箱已启用`;
+      const archLbl = state.deployMode === 'cloud'
+        ? `☁️ 云端多租户节点 V${hz.version || '7.1.0'} · 账号 ${esc((state.cloudUser && (state.cloudUser.display_name || state.cloudUser.username)) || '已认证')}`
+        : `📱 本机独立引擎 V${hz.version || '7.1.0'} 在线`;
+      $('meDaemonMeta').textContent = `${archLbl} · 活跃任务 ${hz.active_runs || 0} · 空间与保险箱物理隔离`;
     }
   } catch (_) {}
 }
@@ -3279,15 +3539,32 @@ async function renderModelsBudgetPanel() {
     apiGet('/api/v1/models').catch(() => ({})),
     apiGet('/api/v1/usage/ledger').catch(() => ({ entries: [] }))
   ]);
+  updateHybridEnvironmentStatus(mRes);
   const mode = mRes.deployment_mode || mRes.mode || 'stepx_local';
   const provider = mRes.provider || 'stepx_builtin';
   const baseUrl = mRes.base_url || 'http://127.0.0.1:18792/v1';
   const modelName = mRes.model || 'deepseek-v4.1-flash-adaptive';
   const entries = lRes.entries || lRes.ledger || [];
-  const needCustomOpen = mode === 'byok' || mode === 'self_hosted_runner';
+  const needCustomOpen = mode === 'byok' || mode === 'self_hosted_runner' || !!mRes.needs_byok_setup;
 
   let h = `<div class="card hi" style="padding:12px 13px">
-    <div style="font-size:13.4px;font-weight:800;margin-bottom:7px">🧭 大模型接入模式</div>
+    <div class="row-wrap" style="justify-content:space-between;align-items:center;margin-bottom:8px;gap:6px">
+      <div style="font-size:13.4px;font-weight:800">🧭 大模型接入模式</div>
+      ${mRes.stepx_gateway_detected === false
+        ? '<span class="tag l3">非 StepX 网关环境 · 推荐一键 BYOK</span>'
+        : '<span class="tag l2">StepX 网关已就绪</span>'}
+    </div>
+
+    <div style="margin-bottom:10px;padding:9px 10px;border-radius:12px;background:var(--bg);border:1px solid var(--line)">
+      <div style="font-size:11.6px;font-weight:800;color:var(--accent2);margin-bottom:7px">⚡ 主流大模型一键预设（点选自动填好地址与推荐模型）</div>
+      <div class="chips" id="byokPresetBar">
+        ${BYOK_PRESETS.map(p => {
+          const isMatched = (p.provider === provider) && (String(baseUrl).replace(/\/+$/, '') === p.baseUrl.replace(/\/+$/, ''));
+          return `<button class="chip ${isMatched ? 'on' : ''}" data-action="apply-byok-preset" data-preset="${esc(p.id)}">${esc(p.label)}</button>`;
+        }).join('')}
+      </div>
+    </div>
+
     <select class="inp" id="mdlDeployMode" style="margin-bottom:8px">
       <option value="stepx_local" ${mode === 'stepx_local' ? 'selected' : ''}>📱 StepX 本机免密直连 (:18792)</option>
       <option value="hosted_auto" ${mode === 'hosted_auto' ? 'selected' : ''}>🌐 多协议智能路由</option>
@@ -3301,15 +3578,15 @@ async function renderModelsBudgetPanel() {
       <option value="anthropic" ${provider === 'anthropic' ? 'selected' : ''}>协议：Anthropic Claude</option>
       <option value="gemini" ${provider === 'gemini' ? 'selected' : ''}>协议：Google Gemini</option>
     </select>
-    <input class="inp" id="mdlNameInp" value="${esc(modelName)}" placeholder="模型名称（如 deepseek-v4.1-flash-adaptive）" style="margin-bottom:8px"/>
-    <details class="fold-box" style="margin-bottom:8px;background:var(--bg)" ${needCustomOpen ? 'open' : ''}>
+    <input class="inp" id="mdlNameInp" value="${esc(modelName)}" placeholder="模型名称（如 deepseek-chat / qwen-plus）" style="margin-bottom:8px"/>
+    <details class="fold-box" id="mdlApiKeyFold" style="margin-bottom:8px;background:var(--bg)" ${needCustomOpen ? 'open' : ''}>
       <summary style="min-height:38px;padding:7px 10px;font-size:12.2px">
         <span>🔑 自定义接口地址与 API Key</span>
         <span class="fold-arrow">▾</span>
       </summary>
       <div class="fold-body" style="padding:8px 10px 10px">
         <input class="inp" id="mdlBaseInp" value="${esc(baseUrl)}" placeholder="接口地址 Base URL" style="margin-bottom:7px"/>
-        <input class="inp" id="mdlKeyInp" type="password" placeholder="API Key（加密保存，前端不明文回显）"/>
+        <input class="inp" id="mdlKeyInp" type="password" placeholder="粘贴 API Key（AES-256-GCM 加密保存，前端不明文回显）"/>
       </div>
     </details>
     <div id="mdlProbeMsg" style="font-size:11.8px;color:var(--accent2);margin-bottom:8px"></div>
@@ -3343,20 +3620,103 @@ async function renderModelsBudgetPanel() {
   $('meSubBody').innerHTML = h;
 }
 
-// S01 Account, Timezone Impact, Sessions, Privacy & Wipe Panel
+// S01 Account, Dual-Mode Hybrid Architecture, Cross-Brand Keep-Alive, Timezone Impact, Sessions, Privacy & Wipe Panel
 async function renderPrivacyAccountPanel() {
-  const [prof, sessRes] = await Promise.all([
+  const [prof, sessRes, authSt] = await Promise.all([
     apiGet('/api/v1/profile').catch(() => state.profile),
-    apiGet('/api/v1/sessions').catch(() => ({ sessions: [] }))
+    apiGet('/api/v1/sessions').catch(() => ({ sessions: [] })),
+    apiFetch('/api/v1/auth/status', { method: 'GET', skipAuthPrompt: true }).catch(() => null)
   ]);
+  if (authSt) updateHybridEnvironmentStatus(authSt);
   const priv = prof.privacy || {};
   const allowTrain = !!(priv.allow_model_training ?? priv.allow_training);
   const allowTelem = !!priv.allow_telemetry;
   const allowProact = (priv.allow_proactive_service ?? priv.allow_proactive) !== false;
   const rawSessions = sessRes.sessions || sessRes.items || [];
-  const sessions = rawSessions.length ? rawSessions : [{ session_id: 'current_loopback', device_name: 'StepX Neo Local WebView', platform: 'Android Loopback', current: true }];
+  const sessions = rawSessions.length ? rawSessions : [{ session_id: 'current_loopback', device_name: 'XiaoLing Active Client', platform: state.deployMode === 'cloud' ? 'Cloud Multi-Tenant' : 'Local Sovereign', current: true }];
 
-  let h = `<div class="card" style="padding:12px 13px">
+  const connCfg = getNativeConnConfig();
+  const activeShellMode = connCfg ? (connCfg.mode || 'local') : (state.deployMode === 'cloud' ? 'remote' : 'local');
+  if (!state.pendingShellConnMode) {
+    state.pendingShellConnMode = activeShellMode;
+  }
+  const selMode = state.pendingShellConnMode || activeShellMode;
+  const isCloudActive = state.deployMode === 'cloud' || (connCfg && connCfg.mode === 'remote');
+
+  let hybridCardHTML = `<div class="card hi" style="padding:12px 13px">
+    <div class="row-wrap" style="justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px">
+      <div class="lt">🌐 部署架构与跨品牌运行模式</div>
+      <span class="tag ${isCloudActive ? 'l1' : 'l2'}">${isCloudActive ? '☁️ 云端多租户同步模式' : '📱 本机独立主权模式'}</span>
+    </div>`;
+
+  if (state.deployMode === 'cloud' || state.authRequired) {
+    if (state.authenticated && state.cloudUser) {
+      hybridCardHTML += `<div style="padding:9px 11px;border-radius:11px;background:var(--bg);border:1px solid var(--line);margin-bottom:9px;display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <div style="min-width:0;flex:1">
+          <div style="font-size:12.6px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">👤 ${esc(state.cloudUser.display_name || state.cloudUser.username)} <span style="color:var(--muted);font-weight:600">@${esc(state.cloudUser.username)}</span></div>
+          <div style="font-size:11px;color:var(--emerald);margin-top:2px">独立租户物理隔离已启用 · ID: ${esc((state.cloudUser.user_id || '').slice(0, 14))}</div>
+        </div>
+        <button class="btn xs danger" data-action="cloud-logout">退出登录</button>
+      </div>`;
+    } else {
+      hybridCardHTML += `<div style="padding:9px 11px;border-radius:11px;background:var(--bg);border:1px solid var(--line);margin-bottom:9px;display:flex;align-items:center;justify-content:space-between;gap:8px">
+        <div class="ls">当前云端空间尚未登录</div>
+        <button class="btn xs ai" data-action="open-cloud-auth">登录 / 注册</button>
+      </div>`;
+    }
+  }
+
+  if (connCfg) {
+    const devLabel = [connCfg.brand || connCfg.manufacturer, connCfg.model].filter(Boolean).join(' / ') || 'Android Device';
+    const showKeepAlive = (connCfg.mode !== 'remote') && (!connCfg.isStepOS || !connCfg.batteryOptimizationIgnored);
+    hybridCardHTML += `
+      <div class="ls" style="margin-bottom:8px">当前终端：<b>${esc(devLabel)}</b> ${connCfg.isStepOS ? '<span class="tag l2">StepOS 原生适配</span>' : '<span class="tag l0">跨品牌 Android</span>'}</div>
+      <div style="display:flex;flex-direction:column;gap:7px;margin-bottom:9px">
+        <button class="card" style="margin:0;padding:9px 11px;text-align:left;cursor:pointer;border-color:${selMode === 'local' ? 'var(--accent)' : 'var(--line)'};background:${selMode === 'local' ? 'rgba(37,99,235,.14)' : 'var(--bg)'}" data-action="select-shell-conn-mode" data-mode="local">
+          <div class="row" style="justify-content:space-between">
+            <span style="font-size:12.6px;font-weight:800">📱 手机本机独立运行（数据100%不出手机）</span>
+            <span style="font-size:12px;font-weight:800;color:var(--accent-hi)">${selMode === 'local' ? '● 已选' : '○'}</span>
+          </div>
+          <div class="ls" style="margin-top:2px">启动手机内置 Go 引擎 (127.0.0.1:18765)，离线主权零云端依赖</div>
+        </button>
+        <button class="card" style="margin:0;padding:9px 11px;text-align:left;cursor:pointer;border-color:${selMode === 'remote' ? 'var(--accent)' : 'var(--line)'};background:${selMode === 'remote' ? 'rgba(37,99,235,.14)' : 'var(--bg)'}" data-action="select-shell-conn-mode" data-mode="remote">
+          <div class="row" style="justify-content:space-between">
+            <span style="font-size:12.6px;font-weight:800">☁️ 连接远端云服务器（多端同步 · 免杀后台）</span>
+            <span style="font-size:12px;font-weight:800;color:var(--accent-hi)">${selMode === 'remote' ? '● 已选' : '○'}</span>
+          </div>
+          <div class="ls" style="margin-top:2px">停用本机后台驻留进程，保留离线语音、系统分享与指纹审批原生能力</div>
+        </button>
+      </div>
+      <div style="margin-bottom:8px">
+        <input class="inp" id="shellRemoteUrlInp" value="${esc(connCfg.remoteUrl || '')}" placeholder="远端服务器地址（如 https://xl.example.com）" style="margin-bottom:6px"/>
+        <div id="shellConnProbeMsg" style="font-size:11.6px;color:var(--accent2);margin-bottom:6px"></div>
+        <div class="row" style="gap:7px">
+          <button class="btn sm sec grow" data-action="probe-remote-server">🔍 探测连通性</button>
+          <button class="btn sm ai grow" data-action="apply-shell-conn-mode">⇄ 切换运行模式</button>
+        </div>
+      </div>
+      ${showKeepAlive ? `<div style="margin-top:9px;padding:9px 11px;border-radius:11px;background:rgba(245,158,11,.10);border:1px solid rgba(245,158,11,.38)">
+        <div class="row-wrap" style="justify-content:space-between;align-items:center;gap:6px">
+          <div style="min-width:0;flex:1">
+            <div style="font-size:12.5px;font-weight:800">⚡ 跨品牌后台常驻保活</div>
+            <div class="ls">${connCfg.batteryOptimizationIgnored
+              ? '✓ 已加入系统电池无限制白名单（后台长任务防冻结已就绪）'
+              : '小米/OPPO/vivo/荣耀/三星等系统本机独立运行时，建议加入无限制电池白名单防杀后台'}</div>
+          </div>
+          <button class="btn xs warn" data-action="request-battery-keepalive">开启无限制后台保活</button>
+        </div>
+      </div>` : ''}`;
+  } else {
+    hybridCardHTML += `<div style="padding:10px 11px;border-radius:11px;background:var(--bg);border:1px solid var(--line)">
+      <div style="font-size:12.6px;font-weight:800;color:var(--accent2)">📲 iOS / 桌面端多端同步已就绪（可通过 Safari 分享 → 添加到主屏幕 独立全屏运行）</div>
+      <div class="ls" style="margin-top:4px">${state.deployMode === 'cloud'
+        ? '当前连接云端多租户隔离节点，与 Android 客户端及桌面端实时共享同一账号主权空间。'
+        : '当前直连本机/局域网独立节点；如需公网跨设备同步与免后台驻留，可通过 Docker 部署 -mode cloud 云端节点。'}</div>
+    </div>`;
+  }
+  hybridCardHTML += `</div>`;
+
+  let h = hybridCardHTML + `<div class="card" style="padding:12px 13px">
     <div class="lt" style="margin-bottom:8px">👤 个人资料与时区联动</div>
     <div class="row-wrap" style="margin-bottom:8px">
       <input class="inp grow" id="profNickInp" value="${esc(prof.nickname || '机主')}" placeholder="称呼"/>
@@ -3707,9 +4067,11 @@ async function applyTimelineEvent(rawObj) {
 function connectIncrementalEvents() {
   if (state.eventSource) {
     try { state.eventSource.close(); } catch (_) {}
+    state.eventSource = null;
   }
   if (!window.EventSource) return;
-  const url = `/api/v1/events?stream=1&after_seq=${state.lastSeq}&workspace_id=${encodeURIComponent(state.workspaceId)}`;
+  if (state.authRequired && !state.authenticated) return;
+  const url = appendAccessTokenQuery(`/api/v1/events?stream=1&after_seq=${state.lastSeq}&workspace_id=${encodeURIComponent(state.workspaceId)}`);
   try {
     const es = new EventSource(url);
     state.eventSource = es;
@@ -3813,7 +4175,7 @@ function speakText(raw) {
   }
   const au = $('ttsAudio');
   if (!au.paused) { au.pause(); toast('已停止语音播报'); return; }
-  au.src = '/api/tts?text=' + encodeURIComponent(clean);
+  au.src = appendAccessTokenQuery('/api/tts?text=' + encodeURIComponent(clean));
   au.play().catch(() => {});
 }
 
@@ -3835,15 +4197,23 @@ window.onNativeDownloadComplete = function(evt) {
 };
 
 async function triggerFileDownload(apiUrl, filenameHint, openAfterSave = false) {
+  const authedUrl = appendAccessTokenQuery(apiUrl);
   const N = getNative();
   if (N && N.downloadFromDaemon) {
+    if (state.cloudToken && N.syncCloudAuthToken) {
+      try { N.syncCloudAuthToken(state.cloudToken); } catch (_) {}
+    }
     toast(openAfterSave ? '⏳ 正在准备文件并调起外部应用…' : '⏳ 正在保存文件到手机下载目录…');
-    N.downloadFromDaemon(apiUrl, filenameHint || '', !!openAfterSave);
+    N.downloadFromDaemon(authedUrl, filenameHint || '', !!openAfterSave);
     return;
   }
   try {
     toast('⏳ 正在准备下载…');
-    const resp = await fetch(apiUrl, { headers: { 'X-Workspace-ID': state.workspaceId } });
+    const dlHeaders = { 'X-Workspace-ID': state.workspaceId };
+    if (state.cloudToken) {
+      dlHeaders['Authorization'] = 'Bearer ' + state.cloudToken;
+    }
+    const resp = await fetch(authedUrl, { headers: dlHeaders, credentials: 'same-origin' });
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const blob = await resp.blob();
     const objUrl = URL.createObjectURL(blob);
@@ -4749,6 +5119,148 @@ document.addEventListener('click', async e => {
       toast('✓ 已下线该设备会话');
       break;
     }
+
+    // Cloud Auth, Cross-Brand 1-Tap BYOK Presets, Dual-Mode Switcher & Battery Keep-Alive
+    case 'open-cloud-auth':
+      openCloudAuthSheet('login');
+      break;
+    case 'close-cloud-auth':
+      if (!state.authRequired || state.authenticated) {
+        closeSheet('cloudAuthSheet');
+      }
+      break;
+    case 'switch-cloud-auth-tab':
+      setCloudAuthTabUI(btn.dataset.tab || 'login');
+      break;
+    case 'submit-cloud-auth':
+      await submitCloudAuthForm();
+      break;
+    case 'cloud-logout': {
+      await apiFetch('/api/v1/auth/logout', { method: 'POST', body: '{}', skipAuthPrompt: true }).catch(() => {});
+      setCloudAuthToken('');
+      state.cloudUser = null;
+      state.authenticated = !state.authRequired;
+      if (state.eventSource) {
+        try { state.eventSource.close(); } catch (_) {}
+        state.eventSource = null;
+      }
+      closeSheet('meSubSheet');
+      toast('已退出云端账号');
+      await checkCloudAuthStatus(true);
+      break;
+    }
+    case 'fallback-local-from-auth': {
+      const N = getNative();
+      if (N && N.switchConnectionMode) {
+        closeSheet('cloudAuthSheet');
+        toast('📱 正在切回手机本机离线独立模式…');
+        N.switchConnectionMode('local', '', '');
+      }
+      break;
+    }
+    case 'apply-byok-preset': {
+      const preset = BYOK_PRESETS.find(p => p.id === btn.dataset.preset);
+      if (!preset) break;
+      if ($('mdlDeployMode')) $('mdlDeployMode').value = preset.deployMode;
+      if ($('mdlProviderSel')) $('mdlProviderSel').value = preset.provider;
+      if ($('mdlBaseInp')) $('mdlBaseInp').value = preset.baseUrl;
+      if ($('mdlNameInp')) $('mdlNameInp').value = preset.model;
+      document.querySelectorAll('#byokPresetBar .chip').forEach(c => {
+        c.classList.toggle('on', c.dataset.preset === preset.id);
+      });
+      const fold = $('mdlApiKeyFold');
+      if (fold) fold.open = true;
+      if ($('mdlProbeMsg')) {
+        $('mdlProbeMsg').textContent = preset.deployMode === 'stepx_local'
+          ? '✓ 已切换为 StepX 本机免密通道 (:18792)，点击「保存配置」即可生效'
+          : `✓ 已自动填入「${preset.label}」接口地址与推荐模型 (${preset.model})，请粘贴 API Key 后点保存配置`;
+      }
+      if (preset.deployMode === 'byok' && $('mdlKeyInp')) {
+        $('mdlKeyInp').focus();
+      }
+      break;
+    }
+    case 'select-shell-conn-mode': {
+      state.pendingShellConnMode = btn.dataset.mode === 'remote' ? 'remote' : 'local';
+      await renderPrivacyAccountPanel();
+      if (state.pendingShellConnMode === 'remote') {
+        $('shellRemoteUrlInp')?.focus();
+      }
+      break;
+    }
+    case 'probe-remote-server': {
+      const rawUrl = ($('shellRemoteUrlInp')?.value || '').trim().replace(/\/+$/, '');
+      const msgEl = $('shellConnProbeMsg');
+      if (!rawUrl || (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://'))) {
+        if (msgEl) msgEl.textContent = '⚠️ 请输入以 http:// 或 https:// 开头的远端服务器地址';
+        break;
+      }
+      if (msgEl) msgEl.textContent = '⏳ 正在探测远端小灵服务器连通性…';
+      try {
+        const ctrl = window.AbortController ? new AbortController() : null;
+        const tm = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
+        const resp = await fetch(rawUrl + '/api/v1/auth/status', {
+          method: 'GET',
+          signal: ctrl ? ctrl.signal : undefined
+        });
+        if (tm) clearTimeout(tm);
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const st = await resp.json().catch(() => ({}));
+        if (msgEl) {
+          msgEl.textContent = `✓ 连通成功！远端节点模式: ${st.deploy_mode === 'cloud' ? '云端多租户 (cloud)' : '独立节点 (local)'}${st.auth_required ? ' · 支持账号隔离登录' : ''}`;
+        }
+      } catch (err) {
+        if (msgEl) {
+          msgEl.textContent = `⚠️ 无法连通远端服务 (${err.name === 'AbortError' ? '连接超时' : err.message})，请检查地址与网络`;
+        }
+      }
+      break;
+    }
+    case 'apply-shell-conn-mode': {
+      const N = getNative();
+      if (!N || !N.switchConnectionMode) {
+        toast('当前处于浏览器环境，仅原生 Android 客户端支持双模引擎切换');
+        break;
+      }
+      const targetMode = state.pendingShellConnMode || 'local';
+      const rawUrl = ($('shellRemoteUrlInp')?.value || '').trim().replace(/\/+$/, '');
+      if (targetMode === 'remote' && (!rawUrl || (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')))) {
+        if ($('shellConnProbeMsg')) $('shellConnProbeMsg').textContent = '⚠️ 切换远端模式前请填写合法的 http(s):// 服务器地址';
+        toast('请填写有效的远端服务器地址');
+        break;
+      }
+      try {
+        const rawRes = N.switchConnectionMode(targetMode, rawUrl, state.cloudToken || '');
+        const parsed = JSON.parse(rawRes || '{}');
+        if (parsed.ok === false) {
+          toast(parsed.error || '切换运行模式失败');
+          break;
+        }
+        closeSheet('meSubSheet');
+        toast(targetMode === 'remote' ? '☁️ 已切换至远端云服务模式，正在连接…' : '📱 已切回手机本机独立模式，正在唤醒本地引擎…');
+      } catch (err) {
+        toast('切换失败: ' + err.message);
+      }
+      break;
+    }
+    case 'request-battery-keepalive': {
+      const N = getNative();
+      if (N && N.requestIgnoreBatteryOptimizations) {
+        try {
+          N.requestIgnoreBatteryOptimizations();
+          toast('⚡ 请在弹出的系统授权框中选择「允许 / 无限制」');
+          setTimeout(() => {
+            if ($('meSubSheet')?.classList.contains('open')) {
+              renderPrivacyAccountPanel().catch(() => {});
+            }
+          }, 2200);
+        } catch (err) {
+          toast('无法拉起电池设置: ' + err.message);
+        }
+      }
+      break;
+    }
+
     case 'probe-model': {
       $('mdlProbeMsg').textContent = '正在执行 SSRF 安全探测…';
       try {
@@ -4764,16 +5276,21 @@ document.addEventListener('click', async e => {
       }
       break;
     }
-    case 'save-model-config':
-      await apiPost('/api/v1/models', {
+    case 'save-model-config': {
+      const saved = await apiPost('/api/v1/models', {
         deployment_mode: $('mdlDeployMode')?.value,
         provider: $('mdlProviderSel')?.value,
         base_url: $('mdlBaseInp')?.value.trim(),
         model: $('mdlNameInp')?.value.trim(),
         api_key: $('mdlKeyInp')?.value.trim()
-      }).catch(err => toast(err.message));
-      toast('✓ 模型路由与保险箱凭据已保存');
+      }).catch(err => { toast(err.message); return null; });
+      if (saved) {
+        updateHybridEnvironmentStatus(saved);
+        toast('✓ 模型路由与保险箱凭据已保存');
+        refreshToday().catch(() => {});
+      }
       break;
+    }
     case 'save-budget-cap':
       await apiPost('/api/v1/usage/budget', { daily_limit: parseFloat($('budgetDailyInp')?.value || '15') }).catch(() => {});
       toast('✓ 预算硬上限已更新');
@@ -4994,6 +5511,9 @@ document.addEventListener('keydown', e => {
     e.preventDefault();
     const q = e.target.value.trim();
     if (q) { e.target.value = ''; switchTab('delegate'); sendDelegateMessage(q); }
+  } else if ((e.target?.id === 'cloudAuthPassword' || e.target?.id === 'cloudAuthUsername' || e.target?.id === 'cloudAuthDisplayName') && e.key === 'Enter') {
+    e.preventDefault();
+    submitCloudAuthForm();
   }
 });
 
@@ -5002,17 +5522,30 @@ async function initApp() {
   applyAppearance();
   restoreThreadDraft();
 
-  // Load server templates if available
-  apiGet('/api/v1/templates').then(res => {
-    const list = res.templates || res.items || (Array.isArray(res) ? res : []);
-    if (list.length >= 12) { state.templates = list; renderSceneTemplates(); }
-  }).catch(() => {});
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  }
 
-  await refreshToday();
-  connectIncrementalEvents();
+  const N = getNative();
+  if (state.cloudToken && N && N.syncCloudAuthToken) {
+    try { N.syncCloudAuthToken(state.cloudToken); } catch (_) {}
+  }
+
+  const authed = await checkCloudAuthStatus(true);
+  if (authed) {
+    // Load server templates if available
+    apiGet('/api/v1/templates').then(res => {
+      const list = res.templates || res.items || (Array.isArray(res) ? res : []);
+      if (list.length >= 12) { state.templates = list; renderSceneTemplates(); }
+    }).catch(() => {});
+
+    await refreshToday();
+    connectIncrementalEvents();
+  } else {
+    renderSceneTemplates();
+  }
 
   // Deep-link URL query & pending native intents check
-  const N = getNative();
   if (N && N.consumePendingDeepLink) {
     try { const dl = N.consumePendingDeepLink(); if (dl) window.onNativeDeepLink(dl); } catch (_) {}
   }

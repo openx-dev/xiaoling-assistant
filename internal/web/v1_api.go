@@ -174,6 +174,10 @@ func (c *Console) callerWorkspace(r *http.Request) string {
 }
 
 func (c *Console) registerV1Routes(mux *http.ServeMux) {
+	// Auth Status (Hybrid Local / Multi-Tenant Cloud)
+	mux.HandleFunc("/api/v1/auth/status", c.handleV1AuthStatus)
+	mux.HandleFunc("/api/v1/auth/logout", c.handleV1AuthLogoutLocal)
+
 	// Account, Onboarding, Workspaces, Sessions & Privacy
 	mux.HandleFunc("/api/v1/profile", c.handleV1Profile)
 	mux.HandleFunc("/api/v1/onboarding", c.handleV1Onboarding)
@@ -565,8 +569,12 @@ func (c *Console) handleV1Today(w http.ResponseWriter, r *http.Request) {
 	for _, ar := range dash.AttentionRuns {
 		attentionRunsOut = append(attentionRunsOut, c.decorateRunWithArtifacts(wsID, ar))
 	}
+	deployMode, stepxDetected, needsBYOK := c.RuntimeEnvironmentFlags()
 	writeJSON(w, r, http.StatusOK, map[string]any{
-		"workspace_id":       dash.WorkspaceID,
+		"deploy_mode":            deployMode,
+		"stepx_gateway_detected": stepxDetected,
+		"needs_byok_setup":       needsBYOK,
+		"workspace_id":           dash.WorkspaceID,
 		"emergency_stopped":  dash.EmergencyStopped || (c.policyEngine != nil && c.policyEngine.GetKillSwitchStatus().Active),
 		"pending_approvals":  c.decorateApprovalSlice(wsID, dash.PendingApprovals),
 		"pending_takeovers":  dash.PendingTakeovers,
@@ -3095,13 +3103,17 @@ func (c *Console) handleV1Models(w http.ResponseWriter, r *http.Request) {
 			mode, strat, _ = c.modelRouter.GetDeploymentMode()
 			models = c.modelRouter.ListModels()
 		}
+		deployMode, stepxDetected, needsBYOK := c.RuntimeEnvironmentFlags()
 		writeJSON(w, r, http.StatusOK, map[string]any{
-			"deployment_mode": mode,
-			"strategy":        strat,
-			"provider":        cfg.Provider,
-			"base_url":        cfg.BaseURL,
-			"model":           cfg.Model,
-			"models":          models,
+			"deployment_mode":        mode,
+			"deploy_mode":            deployMode,
+			"stepx_gateway_detected": stepxDetected,
+			"needs_byok_setup":       needsBYOK,
+			"strategy":               strat,
+			"provider":               cfg.Provider,
+			"base_url":               cfg.BaseURL,
+			"model":                  cfg.Model,
+			"models":                 models,
 		})
 		return
 	}
@@ -3181,6 +3193,15 @@ func (c *Console) handleV1ModelProbe(w http.ResponseWriter, r *http.Request) {
 		Enabled:   true,
 	}
 	res := c.modelRouter.ProbeAndActivateBYOK(r.Context(), spec, body.APIKey, body.AllowLocalRunner, body.ActivateOnSuccess)
+	if res.OK && body.ActivateOnSuccess {
+		_ = c.modelRouter.SetDeploymentMode(router.ModeBYOK, router.StrategyAuto)
+		_ = c.store.SetLLMConfig(store.LLMConfig{
+			Provider: nonEmptyV1(body.Provider, "openai"),
+			BaseURL:  body.BaseURL,
+			Model:    nonEmptyV1(body.Model, "gpt-4o-mini"),
+			APIKey:   body.APIKey,
+		})
+	}
 	if !res.OK && (strings.Contains(strings.ToUpper(res.ErrorCode), "SSRF") || strings.Contains(strings.ToLower(res.ErrorMessage), "blocked") || strings.Contains(strings.ToLower(res.ErrorMessage), "private") || strings.Contains(strings.ToLower(res.ErrorMessage), "internal")) {
 		writeJSON(w, r, http.StatusForbidden, map[string]any{
 			"ok":    false,

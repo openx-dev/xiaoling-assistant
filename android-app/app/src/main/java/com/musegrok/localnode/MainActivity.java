@@ -11,6 +11,7 @@ import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.database.Cursor;
@@ -24,6 +25,7 @@ import android.os.CancellationSignal;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.AlarmClock;
@@ -42,6 +44,7 @@ import android.webkit.PermissionRequest;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -157,7 +160,15 @@ public class MainActivity extends Activity {
         voiceEngine = new SherpaVoiceEngine(this);
         requestInitialPermissions();
 
-        startDaemonIntent(null, null);
+        if (isRemoteMode()) {
+            MuseGrokDaemonService.cancelAllLocalSchedules(this);
+            try {
+                stopService(new Intent(this, MuseGrokDaemonService.class));
+            } catch (Throwable ignored) {
+            }
+        } else {
+            startDaemonIntent(null, null);
+        }
 
         tts = new TextToSpeech(getApplicationContext(), status -> mainHandler.post(() -> {
             if (status == TextToSpeech.SUCCESS && tts != null) {
@@ -198,11 +209,7 @@ public class MainActivity extends Activity {
             public void onPermissionRequest(final PermissionRequest request) {
                 mainHandler.post(() -> {
                     Uri origin = request.getOrigin();
-                    boolean isDaemonOrigin = origin != null
-                            && "http".equalsIgnoreCase(origin.getScheme())
-                            && "127.0.0.1".equals(origin.getHost())
-                            && origin.getPort() == 18765;
-                    if (isDaemonOrigin) {
+                    if (isAllowedActiveOrigin(origin)) {
                         request.grant(request.getResources());
                     } else {
                         request.deny();
@@ -232,8 +239,28 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                if (url != null && url.startsWith("https://xiaoling-recovery.local")) {
+                    return;
+                }
                 pageLoaded = true;
                 flushPendingIntentActions();
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                super.onReceivedError(view, request, error);
+                if (request != null && request.isForMainFrame() && isRemoteMode()) {
+                    Uri failingUri = request.getUrl();
+                    if (failingUri != null && "xiaoling-recovery.local".equalsIgnoreCase(failingUri.getHost())) {
+                        return;
+                    }
+                    String errDesc = "";
+                    if (error != null && error.getDescription() != null) {
+                        errDesc = error.getDescription().toString();
+                    }
+                    pageLoaded = false;
+                    renderRemoteRecoveryPage(view, getNormalizedRemoteBaseUrl(), errDesc);
+                }
             }
 
             @Override
@@ -249,9 +276,7 @@ public class MainActivity extends Activity {
                     return true;
                 }
                 if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
-                    if ("http".equalsIgnoreCase(scheme)
-                            && "127.0.0.1".equals(uri.getHost())
-                            && (uri.getPort() == 18765 || uri.getPort() == -1)) {
+                    if ("xiaoling-recovery.local".equalsIgnoreCase(uri.getHost()) || isAllowedActiveOrigin(uri)) {
                         return false;
                     }
                     try {
@@ -325,7 +350,255 @@ public class MainActivity extends Activity {
         }
     }
 
+    private SharedPreferences getConnPrefs() {
+        return getSharedPreferences(MuseGrokDaemonService.CONN_PREFS_NAME, MODE_PRIVATE);
+    }
+
+    private static String normalizeRemoteBaseUrl(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        while (s.endsWith("/")) {
+            s = s.substring(0, s.length() - 1);
+        }
+        if (s.isEmpty()) return "";
+        try {
+            URL u = new URL(s);
+            String proto = u.getProtocol();
+            String host = u.getHost();
+            if (!"http".equalsIgnoreCase(proto) && !"https".equalsIgnoreCase(proto)) {
+                return "";
+            }
+            if (host == null || host.trim().isEmpty()) {
+                return "";
+            }
+            int port = u.getPort();
+            String path = u.getPath() != null ? u.getPath() : "";
+            if ("/index.html".equalsIgnoreCase(path) || "/".equals(path)) {
+                path = "";
+            }
+            while (path.endsWith("/")) {
+                path = path.substring(0, path.length() - 1);
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.append(proto.toLowerCase(Locale.US)).append("://").append(host);
+            if (port > 0 && !((port == 80 && "http".equalsIgnoreCase(proto)) || (port == 443 && "https".equalsIgnoreCase(proto)))) {
+                sb.append(":").append(port);
+            }
+            if (!path.isEmpty()) {
+                sb.append(path);
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private String getSavedRawRemoteUrl() {
+        String raw = getConnPrefs().getString(MuseGrokDaemonService.PREF_REMOTE_URL, "");
+        return raw != null ? raw.trim() : "";
+    }
+
+    private String getNormalizedRemoteBaseUrl() {
+        return normalizeRemoteBaseUrl(getSavedRawRemoteUrl());
+    }
+
+    private String getConnMode() {
+        String mode = getConnPrefs().getString(MuseGrokDaemonService.PREF_CONN_MODE, "local");
+        if ("remote".equalsIgnoreCase(mode) && !getNormalizedRemoteBaseUrl().isEmpty()) {
+            return "remote";
+        }
+        return "local";
+    }
+
+    private boolean isRemoteMode() {
+        return "remote".equals(getConnMode());
+    }
+
+    private String getActiveBaseUrl() {
+        if (isRemoteMode()) {
+            String rem = getNormalizedRemoteBaseUrl();
+            if (!rem.isEmpty()) return rem;
+        }
+        return MuseGrokDaemonService.DAEMON_BASE_URL;
+    }
+
+    private String getActiveAuthToken() {
+        String cloudTok = getConnPrefs().getString(MuseGrokDaemonService.PREF_CLOUD_AUTH_TOKEN, "");
+        cloudTok = cloudTok != null ? cloudTok.trim() : "";
+        if (isRemoteMode()) {
+            return cloudTok;
+        }
+        String localTok = MuseGrokDaemonService.readLocalAuthToken(this);
+        if (localTok != null && !localTok.trim().isEmpty()) {
+            return localTok.trim();
+        }
+        return cloudTok;
+    }
+
+    private static int effectivePort(String scheme, int port) {
+        if (port > 0) return port;
+        if ("https".equalsIgnoreCase(scheme)) return 443;
+        if ("http".equalsIgnoreCase(scheme)) return 80;
+        return -1;
+    }
+
+    private boolean isAllowedActiveOrigin(Uri uri) {
+        if (uri == null) return false;
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        if (scheme == null || host == null) return false;
+        if (!isRemoteMode()) {
+            return "http".equalsIgnoreCase(scheme)
+                    && "127.0.0.1".equals(host)
+                    && (uri.getPort() == 18765 || uri.getPort() == -1);
+        }
+        String remoteBase = getNormalizedRemoteBaseUrl();
+        if (remoteBase.isEmpty()) return false;
+        Uri remUri = Uri.parse(remoteBase);
+        return scheme.equalsIgnoreCase(remUri.getScheme())
+                && host.equalsIgnoreCase(remUri.getHost())
+                && effectivePort(scheme, uri.getPort()) == effectivePort(remUri.getScheme(), remUri.getPort());
+    }
+
+    private boolean isAllowedActiveOriginUrl(URL u) {
+        if (u == null) return false;
+        String proto = u.getProtocol();
+        String host = u.getHost();
+        if (proto == null || host == null) return false;
+        if (!isRemoteMode()) {
+            return "http".equalsIgnoreCase(proto)
+                    && "127.0.0.1".equals(host)
+                    && u.getPort() == 18765;
+        }
+        try {
+            URL rem = new URL(getNormalizedRemoteBaseUrl());
+            return proto.equalsIgnoreCase(rem.getProtocol())
+                    && host.equalsIgnoreCase(rem.getHost())
+                    && effectivePort(proto, u.getPort()) == effectivePort(rem.getProtocol(), rem.getPort());
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private HttpURLConnection openActiveHttpConnection(URL u, int connectMs, int readMs) throws Exception {
+        String host = u.getHost();
+        boolean isLoopback = "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host);
+        HttpURLConnection conn = (HttpURLConnection) (isLoopback ? u.openConnection(Proxy.NO_PROXY) : u.openConnection());
+        conn.setConnectTimeout(connectMs);
+        conn.setReadTimeout(readMs);
+        String tok = getActiveAuthToken();
+        if (!tok.isEmpty()) {
+            conn.setRequestProperty("Authorization", "Bearer " + tok);
+        }
+        return conn;
+    }
+
+    private boolean isStepOSDevice() {
+        try {
+            getPackageManager().getPackageInfo("com.stepos.ailauncher", 0);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private boolean isIgnoringBatteryOptimizationsInternal() {
+        try {
+            PowerManager pm = getSystemService(PowerManager.class);
+            return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    private boolean requestIgnoreBatteryOptimizationsInternal() {
+        mainHandler.post(() -> {
+            try {
+                PowerManager pm = getSystemService(PowerManager.class);
+                if (pm != null && pm.isIgnoringBatteryOptimizations(getPackageName())) {
+                    Toast.makeText(MainActivity.this, "已处于无限制后台保活白名单", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                Intent direct = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                direct.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(direct);
+                return;
+            } catch (Throwable ignored) {
+            }
+            try {
+                Intent listIntent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                startActivity(listIntent);
+                return;
+            } catch (Throwable ignored) {
+            }
+            try {
+                Intent appDetails = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                appDetails.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(appDetails);
+            } catch (Throwable e) {
+                Toast.makeText(MainActivity.this, "请在系统设置 -> 电池中将小灵助理设为无限制", Toast.LENGTH_LONG).show();
+            }
+        });
+        return true;
+    }
+
+    private static String escapeHtmlText(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&#39;");
+    }
+
+    private void renderRemoteRecoveryPage(WebView view, String remoteUrl, String errDesc) {
+        if (view == null) return;
+        String safeUrlJs = JSONObject.quote(remoteUrl != null ? remoteUrl : "");
+        String safeUrlHtml = escapeHtmlText(remoteUrl != null && !remoteUrl.isEmpty() ? remoteUrl : "未配置地址");
+        String safeErrHtml = escapeHtmlText(errDesc != null && !errDesc.isEmpty() ? errDesc : "网络连接超时或远端服务暂不可达");
+        String html = "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'/>"
+                + "<meta name='viewport' content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no'/>"
+                + "<title>小灵助理 · 连接恢复</title>"
+                + "<style>"
+                + "*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}"
+                + "body{min-height:100vh;background:#090D16;color:#F4F7FD;font-family:-apple-system,'PingFang SC','HarmonyOS Sans SC','MiSans',sans-serif;display:flex;align-items:center;justify-content:center;padding:20px}"
+                + ".box{width:100%;max-width:420px;background:#121A2D;border:1px solid rgba(56,189,248,.35);border-radius:20px;padding:24px 20px;box-shadow:0 16px 44px rgba(0,0,0,.55)}"
+                + ".badge{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:rgba(245,158,11,.18);border:1px solid rgba(245,158,11,.45);color:#FBBF24;font-size:12px;font-weight:800;margin-bottom:14px}"
+                + "h1{font-size:19px;font-weight:800;line-height:1.35;margin-bottom:10px}"
+                + "p{font-size:13.5px;color:#C2CCE0;line-height:1.6;margin-bottom:12px}"
+                + ".meta{background:#090D16;border:1px solid rgba(255,255,255,.1);border-radius:12px;padding:10px 12px;font-size:12px;color:#8090AE;line-height:1.55;word-break:break-all;margin-bottom:18px}"
+                + ".btn{width:100%;min-height:46px;border-radius:13px;border:1px solid transparent;font-size:14px;font-weight:800;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px;margin-bottom:10px}"
+                + ".btn-pri{background:linear-gradient(135deg,#2563EB,#06B6D4);color:#fff}"
+                + ".btn-sec{background:#19243D;border-color:rgba(255,255,255,.15);color:#F4F7FD;margin-bottom:0}"
+                + "</style></head><body>"
+                + "<div class='box'>"
+                + "<div class='badge'>☁️ 远端云服务暂不可达</div>"
+                + "<h1>无法连接到小灵远端服务器</h1>"
+                + "<p>当前处于「远端云端同步模式」，请检查手机网络或云服务器状态；您也可以随时一键切回手机本机离线独立模式，绝不卡死。</p>"
+                + "<div class='meta'>远端地址：" + safeUrlHtml + "<br/>诊断信息：" + safeErrHtml + "</div>"
+                + "<button class='btn btn-pri' id='btnRetry'>↻ 重新连接远端服务器</button>"
+                + "<button class='btn btn-sec' id='btnLocal'>📱 一键切回本机离线独立模式</button>"
+                + "</div>"
+                + "<script>"
+                + "var B=window.JavaBridge||window.XiaolingNative;"
+                + "document.getElementById('btnRetry').addEventListener('click',function(){"
+                + "  if(B&&B.switchConnectionMode){B.switchConnectionMode('remote'," + safeUrlJs + ",'');}else{location.reload();}"
+                + "});"
+                + "document.getElementById('btnLocal').addEventListener('click',function(){"
+                + "  if(B&&B.switchConnectionMode){B.switchConnectionMode('local','','');}"
+                + "});"
+                + "</script></body></html>";
+        view.loadDataWithBaseURL("https://xiaoling-recovery.local/", html, "text/html", "UTF-8", null);
+    }
+
     private void startDaemonIntent(String action, Bundle extras) {
+        if (isRemoteMode()) {
+            return;
+        }
         try {
             Intent svc = new Intent(this, MuseGrokDaemonService.class);
             if (action != null) svc.setAction(action);
@@ -343,7 +616,9 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         cleanupExpiredStagedFilesAsync();
-        startDaemonIntent(MuseGrokDaemonService.ACTION_RUN_DUE_TRACKERS, null);
+        if (!isRemoteMode()) {
+            startDaemonIntent(MuseGrokDaemonService.ACTION_RUN_DUE_TRACKERS, null);
+        }
     }
 
     private void applySystemBarTheme(boolean lightTheme) {
@@ -913,6 +1188,16 @@ public class MainActivity extends Activity {
     }
 
     private void waitAndLoadApp(int attempt) {
+        if (isRemoteMode()) {
+            final String remoteTarget = getNormalizedRemoteBaseUrl() + "/";
+            mainHandler.post(() -> {
+                if (webView != null) {
+                    pageLoaded = false;
+                    webView.loadUrl(remoteTarget);
+                }
+            });
+            return;
+        }
         ioExec.execute(() -> {
             boolean ready = false;
             try {
@@ -927,6 +1212,7 @@ public class MainActivity extends Activity {
             if (ready || attempt >= 12) {
                 mainHandler.post(() -> {
                     if (webView != null) {
+                        pageLoaded = false;
                         webView.loadUrl("http://127.0.0.1:18765/");
                     }
                 });
@@ -1305,17 +1591,11 @@ public class MainActivity extends Activity {
             throw new IllegalStateException("暂存文件已过期或已被清理");
         }
         String boundary = "----XiaolingShareBoundary" + UUID.randomUUID().toString().replace("-", "");
-        URL url = new URL(MuseGrokDaemonService.DAEMON_BASE_URL + "/api/v1/attachments");
-        HttpURLConnection conn = (HttpURLConnection) url.openConnection(Proxy.NO_PROXY);
-        conn.setConnectTimeout(4000);
-        conn.setReadTimeout(45_000);
+        URL url = new URL(getActiveBaseUrl() + "/api/v1/attachments");
+        HttpURLConnection conn = openActiveHttpConnection(url, 4000, 45_000);
         conn.setRequestMethod("POST");
         conn.setDoOutput(true);
         conn.setChunkedStreamingMode(16384);
-        String tok = MuseGrokDaemonService.readLocalAuthToken(this);
-        if (!tok.isEmpty()) {
-            conn.setRequestProperty("Authorization", "Bearer " + tok);
-        }
         conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
 
         try (FileInputStream fis = new FileInputStream(ssf.encryptedFile);
@@ -1382,16 +1662,136 @@ public class MainActivity extends Activity {
             try {
                 JSONObject o = new JSONObject();
                 o.put("platform", "android");
-                o.put("versionName", "7.0.0");
-                o.put("versionCode", 700);
+                o.put("versionName", "7.1.0");
+                o.put("versionCode", 710);
                 o.put("sdkInt", Build.VERSION.SDK_INT);
+                o.put("connMode", getConnMode());
+                o.put("isStepOS", isStepOSDevice());
+                o.put("brand", Build.BRAND != null ? Build.BRAND : "");
+                o.put("model", Build.MODEL != null ? Build.MODEL : "");
                 o.put("deviceSecure", isDeviceSecure());
+                o.put("batteryOptimizationIgnored", isIgnoringBatteryOptimizationsInternal());
                 o.put("calendarReadGranted", checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED);
                 o.put("calendarWriteGranted", checkSelfPermission(Manifest.permission.WRITE_CALENDAR) == PackageManager.PERMISSION_GRANTED);
                 return o.toString();
             } catch (Exception e) {
-                return "{\"platform\":\"android\",\"versionName\":\"7.0.0\"}";
+                return "{\"platform\":\"android\",\"versionName\":\"7.1.0\"}";
             }
+        }
+
+        @JavascriptInterface
+        public String getConnectionConfig() {
+            try {
+                SharedPreferences sp = getConnPrefs();
+                String savedTok = sp.getString(MuseGrokDaemonService.PREF_CLOUD_AUTH_TOKEN, "");
+                JSONObject o = new JSONObject();
+                o.put("mode", getConnMode());
+                o.put("remoteUrl", getSavedRawRemoteUrl());
+                o.put("hasAuthToken", savedTok != null && !savedTok.trim().isEmpty());
+                o.put("isStepOS", isStepOSDevice());
+                o.put("manufacturer", Build.MANUFACTURER != null ? Build.MANUFACTURER : "");
+                o.put("brand", Build.BRAND != null ? Build.BRAND : "");
+                o.put("model", Build.MODEL != null ? Build.MODEL : "");
+                o.put("batteryOptimizationIgnored", isIgnoringBatteryOptimizationsInternal());
+                return o.toString();
+            } catch (Exception e) {
+                return "{\"mode\":\"local\",\"remoteUrl\":\"\",\"hasAuthToken\":false,\"isStepOS\":false,\"manufacturer\":\"\",\"brand\":\"\",\"model\":\"\",\"batteryOptimizationIgnored\":false}";
+            }
+        }
+
+        @JavascriptInterface
+        public String switchConnectionMode(String mode, String remoteUrl, String authToken) {
+            JSONObject out = new JSONObject();
+            try {
+                String targetMode = (mode != null && "remote".equalsIgnoreCase(mode.trim())) ? "remote" : "local";
+                SharedPreferences sp = getConnPrefs();
+                String prevUrl = normalizeRemoteBaseUrl(sp.getString(MuseGrokDaemonService.PREF_REMOTE_URL, ""));
+                if ("remote".equals(targetMode)) {
+                    String normUrl = normalizeRemoteBaseUrl(remoteUrl);
+                    if (normUrl.isEmpty()) {
+                        out.put("ok", false);
+                        out.put("error", "请输入有效的远端服务器地址（需以 http:// 或 https:// 开头）");
+                        return out.toString();
+                    }
+                    SharedPreferences.Editor ed = sp.edit();
+                    ed.putString(MuseGrokDaemonService.PREF_CONN_MODE, "remote");
+                    ed.putString(MuseGrokDaemonService.PREF_REMOTE_URL, normUrl);
+                    if (authToken != null && !authToken.trim().isEmpty()) {
+                        ed.putString(MuseGrokDaemonService.PREF_CLOUD_AUTH_TOKEN, authToken.trim());
+                    } else if (!normUrl.equalsIgnoreCase(prevUrl)) {
+                        ed.putString(MuseGrokDaemonService.PREF_CLOUD_AUTH_TOKEN, "");
+                    }
+                    ed.commit();
+
+                    MuseGrokDaemonService.cancelAllLocalSchedules(MainActivity.this);
+                    try {
+                        stopService(new Intent(MainActivity.this, MuseGrokDaemonService.class));
+                    } catch (Throwable ignored) {
+                    }
+
+                    final String loadTarget = normUrl + "/";
+                    mainHandler.post(() -> {
+                        pageLoaded = false;
+                        if (webView != null) {
+                            webView.stopLoading();
+                            webView.loadUrl(loadTarget);
+                        }
+                    });
+                    out.put("ok", true);
+                    out.put("mode", "remote");
+                    out.put("remoteUrl", normUrl);
+                    return out.toString();
+                } else {
+                    SharedPreferences.Editor ed = sp.edit();
+                    ed.putString(MuseGrokDaemonService.PREF_CONN_MODE, "local");
+                    if (remoteUrl != null && !remoteUrl.trim().isEmpty()) {
+                        String normOptional = normalizeRemoteBaseUrl(remoteUrl);
+                        if (!normOptional.isEmpty()) {
+                            ed.putString(MuseGrokDaemonService.PREF_REMOTE_URL, normOptional);
+                        }
+                    }
+                    ed.commit();
+
+                    mainHandler.post(() -> {
+                        pageLoaded = false;
+                        if (webView != null) {
+                            webView.stopLoading();
+                        }
+                        startDaemonIntent(null, null);
+                        waitAndLoadApp(0);
+                    });
+                    out.put("ok", true);
+                    out.put("mode", "local");
+                    out.put("remoteUrl", getSavedRawRemoteUrl());
+                    return out.toString();
+                }
+            } catch (Exception e) {
+                try {
+                    out.put("ok", false);
+                    out.put("error", String.valueOf(e.getMessage()));
+                } catch (Exception ignored) {
+                }
+                return out.toString();
+            }
+        }
+
+        @JavascriptInterface
+        public void syncCloudAuthToken(String authToken) {
+            try {
+                String clean = authToken != null ? authToken.trim() : "";
+                getConnPrefs().edit().putString(MuseGrokDaemonService.PREF_CLOUD_AUTH_TOKEN, clean).apply();
+            } catch (Throwable ignored) {
+            }
+        }
+
+        @JavascriptInterface
+        public boolean isIgnoringBatteryOptimizations() {
+            return isIgnoringBatteryOptimizationsInternal();
+        }
+
+        @JavascriptInterface
+        public boolean requestIgnoreBatteryOptimizations() {
+            return requestIgnoreBatteryOptimizationsInternal();
         }
 
         @JavascriptInterface
@@ -1745,7 +2145,7 @@ public class MainActivity extends Activity {
                         chooserTitle = firstNonEmpty(j.optString("title", ""), chooserTitle);
                     } else if (pathOrPayloadJson != null) {
                         String raw = pathOrPayloadJson.trim();
-                        if (raw.startsWith("/api/") || raw.startsWith("http://127.0.0.1:18765/")) {
+                        if (raw.startsWith("/api/") || raw.startsWith("http://") || raw.startsWith("https://")) {
                             downloadUrl = raw;
                         } else if (raw.startsWith("art_") || (!raw.contains("/") && !raw.contains("."))) {
                             downloadUrl = "/api/v1/artifacts/" + Uri.encode(raw) + "/download";
@@ -1760,7 +2160,7 @@ public class MainActivity extends Activity {
                         exportDir.mkdirs();
                     }
 
-                    File srcLocal = resolveAllowedLocalArtifact(relPath);
+                    File srcLocal = isRemoteMode() ? null : resolveAllowedLocalArtifact(relPath);
                     if (srcLocal != null && filename.equals("deliverable.md")) {
                         filename = srcLocal.getName();
                     }
@@ -1775,20 +2175,15 @@ public class MainActivity extends Activity {
                             while ((n = fis.read(buf)) != -1) fos.write(buf, 0, n);
                         }
                     } else if (!downloadUrl.isEmpty()) {
-                        String fullUrl = downloadUrl.startsWith("http")
+                        String activeBase = getActiveBaseUrl();
+                        String fullUrl = (downloadUrl.startsWith("http://") || downloadUrl.startsWith("https://"))
                                 ? downloadUrl
-                                : (MuseGrokDaemonService.DAEMON_BASE_URL + (downloadUrl.startsWith("/") ? "" : "/") + downloadUrl);
+                                : (activeBase + (downloadUrl.startsWith("/") ? "" : "/") + downloadUrl);
                         URL u = new URL(fullUrl);
-                        if (!"127.0.0.1".equals(u.getHost()) || u.getPort() != 18765) {
-                            throw new SecurityException("仅允许分享本机守护进程生成的交付物");
+                        if (!isAllowedActiveOriginUrl(u)) {
+                            throw new SecurityException("仅允许分享当前配置的小灵服务生成的交付物");
                         }
-                        HttpURLConnection conn = (HttpURLConnection) u.openConnection(Proxy.NO_PROXY);
-                        conn.setConnectTimeout(3000);
-                        conn.setReadTimeout(20_000);
-                        String tok = MuseGrokDaemonService.readLocalAuthToken(MainActivity.this);
-                        if (!tok.isEmpty()) {
-                            conn.setRequestProperty("Authorization", "Bearer " + tok);
-                        }
+                        HttpURLConnection conn = openActiveHttpConnection(u, 4000, 25_000);
                         if (conn.getResponseCode() != 200) {
                             conn.disconnect();
                             throw new IllegalStateException("下载交付物失败 HTTP " + conn.getResponseCode());
@@ -2110,21 +2505,16 @@ public class MainActivity extends Activity {
                     throw new IllegalArgumentException("下载链接为空");
                 }
                 String rawUrl = urlOrPath.trim();
-                String fullUrl = rawUrl.startsWith("http")
+                String activeBase = getActiveBaseUrl();
+                String fullUrl = (rawUrl.startsWith("http://") || rawUrl.startsWith("https://"))
                         ? rawUrl
-                        : (MuseGrokDaemonService.DAEMON_BASE_URL + (rawUrl.startsWith("/") ? "" : "/") + rawUrl);
+                        : (activeBase + (rawUrl.startsWith("/") ? "" : "/") + rawUrl);
                 URL u = new URL(fullUrl);
-                if (!"127.0.0.1".equals(u.getHost()) || u.getPort() != 18765) {
-                    throw new SecurityException("仅允许从本机守护进程安全下载文件");
+                if (!isAllowedActiveOriginUrl(u)) {
+                    throw new SecurityException("仅允许从当前配置的小灵服务安全下载文件");
                 }
 
-                HttpURLConnection conn = (HttpURLConnection) u.openConnection(Proxy.NO_PROXY);
-                conn.setConnectTimeout(4000);
-                conn.setReadTimeout(30_000);
-                String tok = MuseGrokDaemonService.readLocalAuthToken(MainActivity.this);
-                if (!tok.isEmpty()) {
-                    conn.setRequestProperty("Authorization", "Bearer " + tok);
-                }
+                HttpURLConnection conn = openActiveHttpConnection(u, 4000, 30_000);
 
                 int code = conn.getResponseCode();
                 if (code != 200) {

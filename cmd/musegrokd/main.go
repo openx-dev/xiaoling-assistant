@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	stdruntime "runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -26,21 +25,48 @@ import (
 	v7rt "musegrok-local-linux/internal/runtime"
 	"musegrok-local-linux/internal/sentinel"
 	"musegrok-local-linux/internal/store"
+	"musegrok-local-linux/internal/tenant"
 	"musegrok-local-linux/internal/vault"
 	"musegrok-local-linux/internal/web"
 	"musegrok-local-linux/internal/workstation"
 )
 
 func main() {
-	defaultRoot := "./.xiaoling-data"
-	if stdruntime.GOOS == "android" {
-		defaultRoot = "/data/local/tmp/musegrok"
-	}
-	// Secure loopback-only default; non-loopback LAN clients require Bearer AuthToken!
+	// Secure loopback-only default; non-loopback LAN clients require Bearer AuthToken in local mode!
 	listenAddr := flag.String("listen", "127.0.0.1:18765", "HTTP listen address")
-	rootDir := flag.String("root", defaultRoot, "Root directory for state and workspace")
+	rootDir := flag.String("root", "/data/local/tmp/musegrok", "Root directory for state and workspace")
 	pidFile := flag.String("pidfile", "", "Optional path to write daemon PID")
+	deployModeFlag := flag.String("mode", "local", "Deployment mode: local (standalone single-user) or cloud (multi-tenant server)")
+	corsOriginsFlag := flag.String("cors-origins", "", "Comma-separated allowed CORS origins in cloud mode (or *)")
 	flag.Parse()
+
+	modeExplicit := false
+	corsExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "mode":
+			modeExplicit = true
+		case "cors-origins":
+			corsExplicit = true
+		}
+	})
+
+	mode := strings.ToLower(strings.TrimSpace(*deployModeFlag))
+	if !modeExplicit {
+		if envMode := strings.ToLower(strings.TrimSpace(os.Getenv("XIAOLING_DEPLOY_MODE"))); envMode != "" {
+			mode = envMode
+		}
+	}
+	if mode != "local" && mode != "cloud" {
+		log.Fatalf("unsupported -mode %q (expected 'local' or 'cloud')", mode)
+	}
+
+	corsOrigins := strings.TrimSpace(*corsOriginsFlag)
+	if !corsExplicit {
+		if envCORS := strings.TrimSpace(os.Getenv("XIAOLING_CORS_ORIGINS")); envCORS != "" {
+			corsOrigins = envCORS
+		}
+	}
 
 	netfix.InitAndroidLinuxNetworking()
 
@@ -48,6 +74,69 @@ func main() {
 	if err != nil {
 		absRoot = *rootDir
 	}
+	if err := os.MkdirAll(absRoot, 0o700); err != nil {
+		log.Fatalf("failed to create root dir %s: %v", absRoot, err)
+	}
+
+	effectivePidFile := *pidFile
+	if effectivePidFile == "" {
+		effectivePidFile = filepath.Join(absRoot, "daemon.pid")
+	}
+	_ = os.WriteFile(effectivePidFile, []byte(strconv.Itoa(os.Getpid())), 0o600)
+
+	if mode == "cloud" {
+		runCloudMode(*listenAddr, absRoot, corsOrigins)
+		return
+	}
+
+	runLocalMode(*listenAddr, absRoot, corsOrigins)
+}
+
+func runCloudMode(listenAddr, absRoot, corsOrigins string) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	tenantMgr, err := tenant.NewManager(ctx, absRoot, listenAddr, corsOrigins)
+	if err != nil {
+		log.Fatalf("failed to init multi-tenant cloud manager: %v", err)
+	}
+	defer tenantMgr.StopAll()
+
+	dispatcher := web.NewCloudDispatcher(tenantMgr, corsOrigins)
+	httpSrv := &http.Server{
+		Addr:              listenAddr,
+		Handler:           dispatcher,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       65 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
+
+	stopDaemon := func() {
+		log.Printf("[xiaoling-cloud] shutting down multi-tenant server gracefully...")
+		cancel()
+		tenantMgr.StopAll()
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer shutCancel()
+		_ = httpSrv.Shutdown(shutCtx)
+	}
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		<-sigCh
+		stopDaemon()
+	}()
+
+	fmt.Printf("================================================================\n")
+	fmt.Printf(" 小灵助理 V%s [CLOUD MULTI-TENANT] ONLINE (%s) PID=%d\n", web.EngineVersion, listenAddr, os.Getpid())
+	fmt.Printf("================================================================\n")
+
+	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		log.Fatalf("cloud server error: %v", err)
+	}
+}
+
+func runLocalMode(listenAddr, absRoot, corsOrigins string) {
 	dataDir := filepath.Join(absRoot, "data")
 	wsDir := filepath.Join(absRoot, "workspace")
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
@@ -56,12 +145,6 @@ func main() {
 	if err := os.MkdirAll(wsDir, 0o755); err != nil {
 		log.Fatalf("failed to create workspace dir %s: %v", wsDir, err)
 	}
-
-	effectivePidFile := *pidFile
-	if effectivePidFile == "" {
-		effectivePidFile = filepath.Join(absRoot, "daemon.pid")
-	}
-	_ = os.WriteFile(effectivePidFile, []byte(strconv.Itoa(os.Getpid())), 0o600)
 
 	storeEngine, err := store.NewEngine(dataDir)
 	if err != nil {
@@ -134,8 +217,9 @@ func main() {
 	}
 
 	mcpSrv := mcp.NewServer(storeEngine, intelEngine, wsManager, gatekeeper, publicURLFn)
-	console := web.NewConsole(*listenAddr, absRoot, storeEngine, intelEngine, wsManager, gatekeeper, mcpSrv, orchestrator)
+	console := web.NewConsole(listenAddr, absRoot, storeEngine, intelEngine, wsManager, gatekeeper, mcpSrv, orchestrator)
 	console.BindV7Services(rtEngine, policyEngine, vaultMgr, budgetLedger, modelRouter)
+	console.SetDeployConfig("local", corsOrigins)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mcp", mcpSrv.HandleStreamableHTTP)
@@ -145,7 +229,7 @@ func main() {
 	console.RegisterRoutes(mux)
 
 	httpSrv := &http.Server{
-		Addr:              *listenAddr,
+		Addr:              listenAddr,
 		Handler:           console.GuardMiddleware(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       65 * time.Second,
@@ -170,7 +254,7 @@ func main() {
 	}()
 
 	fmt.Printf("================================================================\n")
-	fmt.Printf(" 小灵助理 V%s (Muse×Grok Agent OS) ONLINE (%s) PID=%d\n", web.EngineVersion, *listenAddr, os.Getpid())
+	fmt.Printf(" 小灵助理 V%s (Muse×Grok Agent OS) ONLINE (%s) PID=%d\n", web.EngineVersion, listenAddr, os.Getpid())
 	fmt.Printf("================================================================\n")
 
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
