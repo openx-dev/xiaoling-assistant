@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"musegrok-local-linux/internal/artifacts"
+	"musegrok-local-linux/internal/connectors"
 	"musegrok-local-linux/internal/policy"
 	"musegrok-local-linux/internal/router"
 	v7rt "musegrok-local-linux/internal/runtime"
@@ -240,6 +241,8 @@ func (c *Console) registerV1Routes(mux *http.ServeMux) {
 	// Connectors, Multi-Format Artifact Space & 5-Protocol Model Router / Budget Ledger
 	mux.HandleFunc("/api/v1/connectors/catalog", c.handleV1ConnectorCatalog)
 	mux.HandleFunc("/api/v1/connections", c.handleV1Connections)
+	mux.HandleFunc("/api/v1/connections/email/probe", c.handleV1EmailProbe)
+	mux.HandleFunc("/api/v1/connections/email/inbox", c.handleV1EmailInbox)
 	mux.HandleFunc("/api/v1/connections/", c.handleV1ConnectionByID)
 	mux.HandleFunc("/api/v1/artifacts", c.handleV1Artifacts)
 	mux.HandleFunc("/api/v1/artifacts/", c.handleV1ArtifactByID)
@@ -2732,6 +2735,16 @@ func (c *Console) handleV1Connections(w http.ResponseWriter, r *http.Request) {
 			Account     string   `json:"account"`
 			Scopes      []string `json:"scopes"`
 			Secret      string   `json:"secret"`
+			IMAPHost    string   `json:"imap_host"`
+			IMAPPort    int      `json:"imap_port"`
+			IMAPSSL     *bool    `json:"imap_ssl"`
+			SMTPHost    string   `json:"smtp_host"`
+			SMTPPort    int      `json:"smtp_port"`
+			SMTPSSL     *bool    `json:"smtp_ssl"`
+			Username    string   `json:"username"`
+			Password    string   `json:"password"`
+			From        string   `json:"from"`
+			Verify      bool     `json:"verify"`
 		}
 		if err := decodeBodyLimit(r, &body, 64*1024); err != nil {
 			c.mapAndWriteErr(w, r, err)
@@ -2742,23 +2755,163 @@ func (c *Console) handleV1Connections(w http.ResponseWriter, r *http.Request) {
 		if len(scopes) == 0 {
 			scopes = []string{"read", "draft"}
 		}
-		credHandle := ""
-		if body.Secret != "" && c.vaultMgr != nil {
-			_, _ = c.vaultMgr.PutCredential(prov+"_"+wsID, wsID, prov, body.Account, body.Secret, scopes, nil)
-			if lease, err := c.vaultMgr.IssueLease(prov+"_"+wsID, scopes[0], 24*time.Hour); err == nil {
-				credHandle = lease.Handle
+		acct := nonEmptyV1(body.Account, body.Username, "owner@xiaoling.local")
+		secretPayload := body.Secret
+		var meta map[string]string
+		var probeRes *connectors.EmailProbeResult
+
+		if strings.EqualFold(prov, "email") && (body.IMAPHost != "" || body.SMTPHost != "" || body.Password != "") {
+			imapPort := body.IMAPPort
+			if imapPort <= 0 {
+				imapPort = 993
+			}
+			smtpPort := body.SMTPPort
+			if smtpPort <= 0 {
+				smtpPort = 465
+			}
+			imapSSL := imapPort == 993
+			if body.IMAPSSL != nil {
+				imapSSL = *body.IMAPSSL
+			}
+			smtpSSL := smtpPort == 465
+			if body.SMTPSSL != nil {
+				smtpSSL = *body.SMTPSSL
+			}
+			ec := connectors.EmailCredentials{
+				IMAPHost: strings.TrimSpace(body.IMAPHost),
+				IMAPPort: imapPort,
+				IMAPSSL:  imapSSL,
+				SMTPHost: strings.TrimSpace(body.SMTPHost),
+				SMTPPort: smtpPort,
+				SMTPSSL:  smtpSSL,
+				Username: nonEmptyV1(body.Username, acct),
+				Password: body.Password,
+				From:     nonEmptyV1(body.From, acct),
+			}
+			// If updating config without re-entering password, preserve existing encrypted password from Vault
+			if ec.Password == "" && c.vaultMgr != nil {
+				if lease, lErr := c.vaultMgr.IssueLease("email_"+wsID, "", 1*time.Minute); lErr == nil {
+					if res, rErr := c.vaultMgr.ResolveLease(lease.Handle, ""); rErr == nil && strings.Contains(res.Secret, "password") {
+						var prev connectors.EmailCredentials
+						if json.Unmarshal([]byte(res.Secret), &prev) == nil && prev.Password != "" {
+							ec.Password = prev.Password
+						}
+					}
+				}
+			}
+			if body.Verify {
+				pr, pErr := connectors.ProbeEmailCredentials(r.Context(), ec)
+				if pErr != nil {
+					writeV1Error(w, r, http.StatusBadGateway, "EMAIL_AUTH_FAILED", pErr.Error(), true, "请核对 IMAP/SMTP 服务器地址、端口与客户端专用密码")
+					return
+				}
+				probeRes = pr
+			}
+			rawEC, _ := json.Marshal(ec)
+			secretPayload = string(rawEC)
+			meta = map[string]string{
+				"configured": "true",
+				"mode":       "imap_smtp",
+				"imap_host":  ec.IMAPHost,
+				"imap_port":  strconv.Itoa(ec.IMAPPort),
+				"smtp_host":  ec.SMTPHost,
+				"smtp_port":  strconv.Itoa(ec.SMTPPort),
 			}
 		}
-		conn, err := hub.ConnectDirect(wsID, prov, nonEmptyV1(body.Account, "owner@xiaoling.local"), scopes, credHandle)
+
+		credHandle := ""
+		if secretPayload != "" && c.vaultMgr != nil {
+			connKey := prov + "_" + wsID
+			_, _ = c.vaultMgr.PutCredential(connKey, wsID, prov, acct, secretPayload, scopes, meta)
+			credHandle = "vault:" + connKey
+		}
+		conn, err := hub.ConnectDirectWithMeta(wsID, prov, acct, scopes, credHandle, meta)
 		if err != nil {
 			c.mapAndWriteErr(w, r, err)
 			return
 		}
 		c.v7Runtime.Tools().RestoreConnector(wsID, prov, scopes)
-		writeJSON(w, r, http.StatusCreated, map[string]any{"ok": true, "connection": conn, "id": conn.ID})
+		writeJSON(w, r, http.StatusCreated, map[string]any{
+			"ok":         true,
+			"connection": conn,
+			"id":         conn.ID,
+			"probe":      probeRes,
+		})
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+func (c *Console) handleV1EmailProbe(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	wsID := c.callerWorkspace(r)
+	var body connectors.EmailCredentials
+	if err := decodeBodyLimit(r, &body, 64*1024); err != nil {
+		c.mapAndWriteErr(w, r, err)
+		return
+	}
+	if body.Username == "" && body.From != "" {
+		body.Username = body.From
+	}
+	// If testing an already-saved mailbox without re-typing password, resolve from encrypted Vault
+	if body.Password == "" && c.vaultMgr != nil {
+		if lease, lErr := c.vaultMgr.IssueLease("email_"+wsID, "", 1*time.Minute); lErr == nil {
+			if res, rErr := c.vaultMgr.ResolveLease(lease.Handle, ""); rErr == nil && strings.Contains(res.Secret, "password") {
+				var saved connectors.EmailCredentials
+				if json.Unmarshal([]byte(res.Secret), &saved) == nil {
+					if body.IMAPHost == "" {
+						body.IMAPHost = saved.IMAPHost
+						body.IMAPPort = saved.IMAPPort
+					}
+					if body.SMTPHost == "" {
+						body.SMTPHost = saved.SMTPHost
+						body.SMTPPort = saved.SMTPPort
+					}
+					if body.Username == "" {
+						body.Username = saved.Username
+					}
+					body.Password = saved.Password
+				}
+			}
+		}
+	}
+	res, err := connectors.ProbeEmailCredentials(r.Context(), body)
+	if err != nil {
+		writeV1Error(w, r, http.StatusBadGateway, "EMAIL_PROBE_FAILED", err.Error(), true, "请确认已开启 IMAP/SMTP 服务并使用客户端专用密码")
+		return
+	}
+	writeJSON(w, r, http.StatusOK, map[string]any{"ok": true, "probe": res})
+}
+
+func (c *Console) handleV1EmailInbox(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	wsID := c.callerWorkspace(r)
+	hub := c.workstation.ConnectorHub()
+	threads, err := hub.SearchEmailThreads(wsID, "", connectors.EmailFilter{Limit: 15})
+	if err != nil {
+		c.mapAndWriteErr(w, r, err)
+		return
+	}
+	acct, imapHost := "", ""
+	if conn, cErr := hub.RequireScope(wsID, "", "email", "read"); cErr == nil && conn != nil {
+		acct = conn.AccountLabel
+		if conn.Meta != nil {
+			imapHost = conn.Meta["imap_host"]
+		}
+	}
+	writeJSON(w, r, http.StatusOK, map[string]any{
+		"ok":        true,
+		"account":   acct,
+		"imap_host": imapHost,
+		"threads":   threads,
+		"count":     len(threads),
+	})
 }
 
 func (c *Console) handleV1ConnectionByID(w http.ResponseWriter, r *http.Request) {

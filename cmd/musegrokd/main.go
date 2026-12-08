@@ -181,6 +181,26 @@ func runLocalMode(listenAddr, absRoot, corsOrigins string) {
 
 	// Ensure default local/public connectors are initialized for personal & work workspaces if empty
 	connHub := wsManager.ConnectorHub()
+	connHub.SetCredentialResolver(func(handle string) (string, error) {
+		h := strings.TrimSpace(handle)
+		if strings.HasPrefix(h, "vault:") {
+			connKey := strings.TrimPrefix(h, "vault:")
+			lease, err := vaultMgr.IssueLease(connKey, "", 2*time.Minute)
+			if err != nil {
+				return "", err
+			}
+			res, err := vaultMgr.ResolveLease(lease.Handle, "")
+			if err != nil {
+				return "", err
+			}
+			return res.Secret, nil
+		}
+		res, err := vaultMgr.ResolveLease(h, "")
+		if err != nil {
+			return "", err
+		}
+		return res.Secret, nil
+	})
 	for _, wsID := range []string{"personal", "work"} {
 		if len(connHub.ListConnections(wsID)) == 0 {
 			_, _ = connHub.ConnectDirect(wsID, "web_search", "public", []string{"read"}, "")

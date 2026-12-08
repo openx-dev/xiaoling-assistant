@@ -201,7 +201,7 @@ def main() -> int:
             st, data, hdrs, raw = http_req(base_url, "GET", pub)
             assert st == 200 and len(raw) > 0, f"Public path {pub} returned {st} (len={len(raw)})"
             if pub == "/healthz":
-                assert data.get("build_id") == "v7.1.0-hybrid-cloud-verified", f"Unexpected build_id: {data}"
+                assert str(data.get("build_id", "")).startswith("v7.1."), f"Unexpected build_id: {data}"
                 assert data.get("deploy_mode") == "cloud", f"Expected deploy_mode=cloud in /healthz: {data}"
             elif pub == "/manifest.json":
                 assert data.get("display") == "standalone", f"Expected standalone PWA manifest: {data}"

@@ -60,8 +60,9 @@ type Connection struct {
 	Provider            string     `json:"provider"`
 	AccountLabel        string     `json:"account"`
 	Scopes              []string   `json:"scopes"`               // granular: read | draft | create | modify | send | delete
-	CredentialHandle    string     `json:"credential_handle"`    // opaque handle only; plaintext secrets NEVER stored here (SEC-02)
-	Status              string     `json:"status"`               // ACTIVE | REVOKED | EXPIRED | DEGRADED
+	CredentialHandle    string            `json:"credential_handle"` // opaque handle only; plaintext secrets NEVER stored here (SEC-02)
+	Meta                map[string]string `json:"meta,omitempty"`    // non-secret display metadata (e.g. imap_host, smtp_host)
+	Status              string            `json:"status"`            // ACTIVE | REVOKED | EXPIRED | DEGRADED
 	ConsentVersion      int        `json:"consent_version"`
 	RevocationEpoch     int        `json:"revocation_epoch"`
 	SuccessCount        int64      `json:"success_count"`
@@ -404,7 +405,7 @@ func (h *Hub) CompleteOAuthPKCE(workspaceID, state, authCode, codeVerifier, cred
 	if acct == "" {
 		acct = flow.Provider + "@authorized.account"
 	}
-	conn := h.upsertConnectionLocked(ws, flow.Provider, acct, flow.Scopes, credentialHandle)
+	conn := h.upsertConnectionLocked(ws, flow.Provider, acct, flow.Scopes, credentialHandle, nil)
 	_ = h.saveStateLocked()
 	cp := cloneConnection(conn)
 	h.mu.Unlock()
@@ -419,6 +420,11 @@ func (h *Hub) CompleteOAuthPKCE(workspaceID, state, authCode, codeVerifier, cred
 
 // ConnectDirect creates or updates an explicit scoped connection (e.g. local sandbox / IMAP / Android Calendar) without auto-expanding scopes (CON-03).
 func (h *Hub) ConnectDirect(workspaceID, provider, account string, scopes []string, credentialHandle string) (*Connection, error) {
+	return h.ConnectDirectWithMeta(workspaceID, provider, account, scopes, credentialHandle, nil)
+}
+
+// ConnectDirectWithMeta creates or updates a scoped connection with non-secret metadata (e.g. IMAP/SMTP hosts).
+func (h *Hub) ConnectDirectWithMeta(workspaceID, provider, account string, scopes []string, credentialHandle string, meta map[string]string) (*Connection, error) {
 	ws := normWS(workspaceID)
 	prov := strings.ToLower(strings.TrimSpace(provider))
 	normSc := normalizeScopes(scopes)
@@ -430,26 +436,53 @@ func (h *Hub) ConnectDirect(workspaceID, provider, account string, scopes []stri
 	}
 
 	h.mu.Lock()
-	conn := h.upsertConnectionLocked(ws, prov, account, normSc, credentialHandle)
+	conn := h.upsertConnectionLocked(ws, prov, account, normSc, credentialHandle, meta)
 	_ = h.saveStateLocked()
 	cp := cloneConnection(conn)
 	h.mu.Unlock()
 
 	if prov == "email" {
-		h.ensureSeededInbox(ws)
+		if strings.TrimSpace(credentialHandle) != "" {
+			h.purgeSeededDemoEmails(ws)
+		} else {
+			h.ensureSeededInbox(ws)
+		}
 	} else if prov == "calendar" {
 		h.ensureSeededCalendar(ws)
 	}
 	return cp, nil
 }
 
-func (h *Hub) upsertConnectionLocked(ws, provider, account string, scopes []string, credHandle string) *Connection {
+func isPlaceholderAccount(acct string) bool {
+	low := strings.ToLower(strings.TrimSpace(acct))
+	return strings.HasSuffix(low, "@xiaoling.local") || strings.HasSuffix(low, "@xiaoling.cloud") || low == ""
+}
+
+func (h *Hub) upsertConnectionLocked(ws, provider, account string, scopes []string, credHandle string, meta map[string]string) *Connection {
 	now := time.Now().UTC()
+	// If binding a real account/credential, retire placeholder local accounts for the same workspace+provider
+	if !isPlaceholderAccount(account) || strings.TrimSpace(credHandle) != "" {
+		for _, other := range h.state.Connections {
+			if other.WorkspaceID == ws && other.Provider == provider && other.AccountLabel != account && isPlaceholderAccount(other.AccountLabel) && other.Status == "ACTIVE" {
+				other.Status = "REVOKED"
+				other.RevokedAt = &now
+				other.UpdatedAt = now
+			}
+		}
+	}
 	for _, existing := range h.state.Connections {
 		if existing.WorkspaceID == ws && existing.Provider == provider && existing.AccountLabel == account {
 			existing.Scopes = scopes
 			if credHandle != "" {
 				existing.CredentialHandle = credHandle
+			}
+			if len(meta) > 0 {
+				if existing.Meta == nil {
+					existing.Meta = make(map[string]string, len(meta))
+				}
+				for k, v := range meta {
+					existing.Meta[k] = v
+				}
 			}
 			existing.Status = "ACTIVE"
 			existing.ConsentVersion++
@@ -460,6 +493,13 @@ func (h *Hub) upsertConnectionLocked(ws, provider, account string, scopes []stri
 			return existing
 		}
 	}
+	var metaCopy map[string]string
+	if len(meta) > 0 {
+		metaCopy = make(map[string]string, len(meta))
+		for k, v := range meta {
+			metaCopy[k] = v
+		}
+	}
 	id := randHex("conn", 6)
 	conn := &Connection{
 		ID:               id,
@@ -468,6 +508,7 @@ func (h *Hub) upsertConnectionLocked(ws, provider, account string, scopes []stri
 		AccountLabel:     account,
 		Scopes:           scopes,
 		CredentialHandle: credHandle,
+		Meta:             metaCopy,
 		Status:           "ACTIVE",
 		ConsentVersion:   1,
 		CreatedAt:        now,
@@ -534,7 +575,18 @@ func (h *Hub) ListConnections(workspaceID string) []*Connection {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
-		return out[i].CreatedAt.Before(out[j].CreatedAt)
+		// Place ACTIVE credentialed connections ahead of revoked/placeholder entries so UI & lookups pick the live account first
+		iAct := out[i].Status == "ACTIVE"
+		jAct := out[j].Status == "ACTIVE"
+		if iAct != jAct {
+			return iAct
+		}
+		iCred := out[i].CredentialHandle != ""
+		jCred := out[j].CredentialHandle != ""
+		if iCred != jCred {
+			return iCred
+		}
+		return out[i].UpdatedAt.After(out[j].UpdatedAt)
 	})
 	return out
 }
@@ -558,11 +610,23 @@ func (h *Hub) RequireScope(workspaceID, connectionID, provider, requiredScope st
 		}
 		target = c
 	} else {
+		connRank := func(c *Connection) int {
+			score := 0
+			if c.Status == "ACTIVE" {
+				score += 10
+			}
+			if c.CredentialHandle != "" {
+				score += 5
+			}
+			if !isPlaceholderAccount(c.AccountLabel) {
+				score += 2
+			}
+			return score
+		}
 		for _, c := range h.state.Connections {
 			if c.WorkspaceID == ws && c.Provider == provider {
-				target = c
-				if c.Status == "ACTIVE" {
-					break
+				if target == nil || connRank(c) > connRank(target) || (connRank(c) == connRank(target) && c.UpdatedAt.After(target.UpdatedAt)) {
+					target = c
 				}
 			}
 		}
@@ -731,6 +795,12 @@ func cloneConnection(c *Connection) *Connection {
 	}
 	cp := *c
 	cp.Scopes = append([]string(nil), c.Scopes...)
+	if len(c.Meta) > 0 {
+		cp.Meta = make(map[string]string, len(c.Meta))
+		for k, v := range c.Meta {
+			cp.Meta[k] = v
+		}
+	}
 	if c.CircuitOpenUntil != nil {
 		t := *c.CircuitOpenUntil
 		cp.CircuitOpenUntil = &t

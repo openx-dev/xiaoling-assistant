@@ -3427,6 +3427,7 @@ async function renderConnectorsPolicyPanel() {
     { id: 'custom_mcp', name: '受管外部 MCP 连接器', scopes: ['read'] }
   ];
   const conns = connRes.connections || connRes.items || (Array.isArray(connRes) ? connRes : []);
+  state.cachedConnections = conns;
   const grants = permRes.grants || [];
   const audits = audRes.events || audRes.audit || (Array.isArray(audRes) ? audRes : []);
 
@@ -3434,6 +3435,7 @@ async function renderConnectorsPolicyPanel() {
   <div class="card" style="padding:8px 13px">
     ${catalog.map(c => {
       const cid = c.provider || c.id || c.connector_id || 'connector';
+      const isEmail = String(cid).toLowerCase() === 'email';
       const cname = (state.lang === 'en-US' ? (c.name_en || c.name) : (c.name_zh || c.name)) || cid;
       const active = conns.find(x => {
         const xProv = String(x.provider || x.connector_id || x.id || '').toLowerCase();
@@ -3442,14 +3444,32 @@ async function renderConnectorsPolicyPanel() {
       });
       const scopes = active?.scopes || c.supported_scopes || c.scopes || ['read'];
       const discId = active ? (active.connection_id || active.id || cid) : cid;
+      const emMeta = (active && active.meta) ? active.meta : {};
+      const isRealEmail = isEmail && active && emMeta.imap_host;
+      let subLine = '';
+      if (isRealEmail) {
+        subLine = `<div class="ls" style="color:var(--ok);font-weight:700;margin-top:2px">✉️ ${esc(active.account || '')} · ${esc(emMeta.imap_host)}:${esc(emMeta.imap_port || '993')} / ${esc(emMeta.smtp_host || '')}:${esc(emMeta.smtp_port || '465')}</div>`;
+      } else if (isEmail && active && active.account) {
+        subLine = `<div class="ls" style="margin-top:2px">当前模式: 本地沙箱（点击右侧「配置邮箱」绑定飞书/企业邮等真实 IMAP/SMTP）</div>`;
+      }
+      let actionBtns = '';
+      if (isEmail) {
+        actionBtns = `<div class="row" style="gap:6px;flex-shrink:0">
+          <button class="btn xs ai" data-action="open-email-config">${isRealEmail ? '⚙️ 配置/测活' : '✉️ 配置邮箱'}</button>
+          ${active ? `<button class="btn xs danger" data-action="disconnect-connector" data-id="${esc(discId)}">断开</button>` : ''}
+        </div>`;
+      } else {
+        actionBtns = active
+          ? `<button class="btn xs danger" data-action="disconnect-connector" data-id="${esc(discId)}">断开</button>`
+          : `<button class="btn xs ai" data-action="connect-connector" data-id="${esc(cid)}">连接</button>`;
+      }
       return `<div class="li" style="padding:9px 0">
         <div class="grow">
-          <div class="lt" style="font-size:13.3px">${esc(cname)} ${active ? '<span class="tag l2">已连接</span>' : '<span class="tag l0">未连接</span>'}</div>
+          <div class="lt" style="font-size:13.3px">${esc(cname)} ${active ? (isRealEmail ? '<span class="tag l2">真实邮箱已就绪</span>' : '<span class="tag l2">已连接</span>') : '<span class="tag l0">未连接</span>'}</div>
           <div class="ls">权限范围: ${esc(scopes.join(' · '))}</div>
+          ${subLine}
         </div>
-        ${active
-          ? `<button class="btn xs danger" data-action="disconnect-connector" data-id="${esc(discId)}">断开</button>`
-          : `<button class="btn xs ai" data-action="connect-connector" data-id="${esc(cid)}">连接</button>`}
+        ${actionBtns}
       </div>`;
     }).join('')}
   </div>
@@ -3494,6 +3514,117 @@ async function renderConnectorsPolicyPanel() {
     </div>
   </details>`;
   $('meSubBody').innerHTML = h;
+}
+
+const EMAIL_PROVIDER_PRESETS = {
+  feishu: { label: '飞书邮箱', imap_host: 'imap.feishu.cn', imap_port: 993, smtp_host: 'smtp.feishu.cn', smtp_port: 465, hint: '飞书邮箱/公共邮箱请填写 IMAP/SMTP 16位专用密码（SSL: 993 / 465）' },
+  exmail_qq: { label: '腾讯企业邮', imap_host: 'imap.exmail.qq.com', imap_port: 993, smtp_host: 'smtp.exmail.qq.com', smtp_port: 465, hint: '请在腾讯企业邮「设置 -> 客户端设置」生成客户端专用密码' },
+  qq: { label: 'QQ 邮箱', imap_host: 'imap.qq.com', imap_port: 993, smtp_host: 'smtp.qq.com', smtp_port: 465, hint: '请在 QQ 邮箱开启 IMAP/SMTP 服务并填写 16 位授权码' },
+  netease163: { label: '网易 163', imap_host: 'imap.163.com', imap_port: 993, smtp_host: 'smtp.163.com', smtp_port: 465, hint: '请填写网易邮箱客户端授权密码' },
+  gmail: { label: 'Gmail', imap_host: 'imap.gmail.com', imap_port: 993, smtp_host: 'smtp.gmail.com', smtp_port: 465, hint: '请在 Google 账号两步验证中生成应用专用密码' },
+  outlook: { label: 'Outlook', imap_host: 'outlook.office365.com', imap_port: 993, smtp_host: 'smtp.office365.com', smtp_port: 587, hint: '支持 IMAP 993 (SSL) 与 SMTP 587 (STARTTLS)' }
+};
+
+function openEmailConnectorConfigModal() {
+  const conns = state.cachedConnections || [];
+  const active = conns.find(x => String(x.provider || x.connector_id || '').toLowerCase() === 'email' && String(x.status || '').toUpperCase() !== 'REVOKED');
+  const meta = (active && active.meta) ? active.meta : {};
+  const hasSavedVault = Boolean(meta.configured === 'true' && meta.imap_host);
+  const acctVal = (active && active.account && !/\.(local|cloud)$/i.test(active.account)) ? active.account : '';
+  const imapHostVal = meta.imap_host || 'imap.feishu.cn';
+  const imapPortVal = meta.imap_port || '993';
+  const smtpHostVal = meta.smtp_host || 'smtp.feishu.cn';
+  const smtpPortVal = meta.smtp_port || '465';
+  const scSet = new Set(active?.scopes || ['read', 'draft', 'send']);
+
+  $('dialogTitle').textContent = '✉️ 配置 IMAP / SMTP 邮箱管家';
+  $('dialogBody').innerHTML = `
+    <div class="card" style="padding:10px 12px;margin-bottom:10px">
+      <div class="ls" style="margin-bottom:6px;font-weight:700">⚡ 一键填入常用邮局服务器预设</div>
+      <div class="row-wrap" style="gap:6px">
+        ${Object.entries(EMAIL_PROVIDER_PRESETS).map(([k, p]) =>
+          `<button class="btn xs sec" data-action="apply-email-preset" data-preset="${esc(k)}">${esc(p.label)}</button>`
+        ).join('')}
+      </div>
+      <div class="ls" id="emlPresetHint" style="margin-top:6px;color:var(--accent)">凭据采用本机 AES-256-GCM 硬件级加密存储，绝不明文落盘或上传第三方；收件箱采用 EXAMINE/PEEK 纯只读同步，外发邮件严格受 L3 人工逐次确认保护。</div>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:9px">
+      <div>
+        <div class="ls" style="margin-bottom:3px;font-weight:700">邮箱地址 / 登录用户名</div>
+        <input class="inp" id="emlAddrInp" type="email" autocomplete="off" placeholder="name@company.com" value="${esc(acctVal)}"/>
+      </div>
+      <div>
+        <div class="ls" style="margin-bottom:3px;font-weight:700">IMAP / SMTP 专用密码或授权码</div>
+        <input class="inp" id="emlPassInp" type="password" autocomplete="new-password" placeholder="${hasSavedVault ? '已加密保存在保险箱（留空即沿用已存密码）' : '输入邮箱 IMAP/SMTP 专用密码'}"/>
+      </div>
+      <div class="row" style="gap:8px">
+        <div class="grow">
+          <div class="ls" style="margin-bottom:3px;font-weight:700">IMAP 服务器 (SSL)</div>
+          <input class="inp" id="emlImapHost" type="text" placeholder="imap.feishu.cn" value="${esc(imapHostVal)}"/>
+        </div>
+        <div style="width:92px;flex-shrink:0">
+          <div class="ls" style="margin-bottom:3px;font-weight:700">IMAP 端口</div>
+          <input class="inp" id="emlImapPort" type="number" value="${esc(imapPortVal)}"/>
+        </div>
+      </div>
+      <div class="row" style="gap:8px">
+        <div class="grow">
+          <div class="ls" style="margin-bottom:3px;font-weight:700">SMTP 服务器 (SSL/TLS)</div>
+          <input class="inp" id="emlSmtpHost" type="text" placeholder="smtp.feishu.cn" value="${esc(smtpHostVal)}"/>
+        </div>
+        <div style="width:92px;flex-shrink:0">
+          <div class="ls" style="margin-bottom:3px;font-weight:700">SMTP 端口</div>
+          <input class="inp" id="emlSmtpPort" type="number" value="${esc(smtpPortVal)}"/>
+        </div>
+      </div>
+
+      <div class="card" style="padding:9px 11px;margin:2px 0">
+        <div class="ls" style="font-weight:700;margin-bottom:5px">分级权限范围（最小权限原则）</div>
+        <div class="row-wrap" style="gap:10px;font-size:12.5px">
+          <label class="row" style="gap:4px"><input type="checkbox" id="emlScRead" checked disabled/> <span>L1 只读收信</span></label>
+          <label class="row" style="gap:4px"><input type="checkbox" id="emlScDraft" ${scSet.has('draft') ? 'checked' : ''}/> <span>L2 拟定草稿</span></label>
+          <label class="row" style="gap:4px"><input type="checkbox" id="emlScSend" ${scSet.has('send') ? 'checked' : ''}/> <span>L3 审批后发信</span></label>
+        </div>
+      </div>
+
+      <div id="emlProbeStatus" class="card" style="padding:9px 11px;display:${hasSavedVault ? 'block' : 'none'}">
+        ${hasSavedVault ? `<div class="ls" style="color:var(--ok);font-weight:700">✓ 当前已绑定真实邮箱 ${esc(acctVal)}（点击下方「测试收发连通性」或「查看实时收件箱」可现场校验）</div>` : ''}
+      </div>
+
+      <div class="row" style="gap:8px;margin-top:2px">
+        <button class="btn sm sec grow" data-action="probe-email-config">⚡ 测试收发连通性</button>
+        ${hasSavedVault ? `<button class="btn sm sec" data-action="preview-email-inbox">📬 查看收件箱</button>` : ''}
+      </div>
+      <button class="btn touch ai" style="width:100%" data-action="save-email-config">🔐 加密保存并启用真实邮箱</button>
+    </div>
+  `;
+  openSheet('dialogSheet');
+}
+
+function collectEmailConfigForm() {
+  const account = ($('emlAddrInp')?.value || '').trim();
+  const password = ($('emlPassInp')?.value || '').trim();
+  const imap_host = ($('emlImapHost')?.value || '').trim();
+  const imap_port = parseInt($('emlImapPort')?.value || '993', 10) || 993;
+  const smtp_host = ($('emlSmtpHost')?.value || '').trim();
+  const smtp_port = parseInt($('emlSmtpPort')?.value || '465', 10) || 465;
+  const scopes = ['read'];
+  if ($('emlScDraft')?.checked) scopes.push('draft');
+  if ($('emlScSend')?.checked) scopes.push('send');
+  return {
+    provider: 'email',
+    connector_id: 'email',
+    account,
+    username: account,
+    from: account,
+    password,
+    imap_host,
+    imap_port,
+    smtp_host,
+    smtp_port,
+    scopes
+  };
 }
 
 // Multi-Format Artifact Space Panel (Compact Single-Line Rows!)
@@ -5020,6 +5151,96 @@ document.addEventListener('click', async e => {
     case 'dry-run-skill': {
       const dr = await apiPost(`/api/v1/skills/${encodeURIComponent(btn.dataset.id)}/dry-run`, { inputs: {} }).catch(err => ({ error: err.message }));
       toast(dr.error ? dr.error : '🧪 沙箱干跑校验通过（零外部副作用）');
+      break;
+    }
+    case 'open-email-config':
+      openEmailConnectorConfigModal();
+      break;
+    case 'apply-email-preset': {
+      const p = EMAIL_PROVIDER_PRESETS[btn.dataset.preset];
+      if (p) {
+        if ($('emlImapHost')) $('emlImapHost').value = p.imap_host;
+        if ($('emlImapPort')) $('emlImapPort').value = String(p.imap_port);
+        if ($('emlSmtpHost')) $('emlSmtpHost').value = p.smtp_host;
+        if ($('emlSmtpPort')) $('emlSmtpPort').value = String(p.smtp_port);
+        if ($('emlPresetHint')) $('emlPresetHint').textContent = '💡 ' + p.hint;
+      }
+      break;
+    }
+    case 'probe-email-config': {
+      const box = $('emlProbeStatus');
+      const payload = collectEmailConfigForm();
+      if (box) {
+        box.style.display = 'block';
+        box.innerHTML = `<div class="row" style="gap:8px"><div class="spin"></div><span class="ls">正在与 ${esc(payload.imap_host || 'IMAP')} / ${esc(payload.smtp_host || 'SMTP')} 进行 TLS 双向认证测活…</span></div>`;
+      }
+      try {
+        const res = await apiPost('/api/v1/connections/email/probe', payload);
+        const pr = res.probe || res;
+        if (box) {
+          const samples = (pr.sample_subjects && pr.sample_subjects.length)
+            ? `<div class="ls" style="margin-top:4px">最新邮件主题: ${pr.sample_subjects.map(s => esc(s)).join(' ｜ ')}</div>`
+            : `<div class="ls" style="margin-top:4px">收件箱状态: 当前共 ${Number(pr.inbox_total || 0)} 封邮件（未读 ${Number(pr.inbox_unseen || 0)} 封）</div>`;
+          box.innerHTML = `<div style="font-size:12.6px;font-weight:800;color:var(--ok)">✅ IMAP 收信与 SMTP 发信握手全部通过 (${Number(pr.latency_ms || 0)} ms)</div>
+            <div class="ls" style="margin-top:3px">账号: ${esc(pr.account || payload.account)} · IMAP ${esc(pr.imap_host)}:${esc(pr.imap_port)} ✓ · SMTP ${esc(pr.smtp_host)}:${esc(pr.smtp_port)} ✓</div>
+            ${samples}`;
+        }
+        toast('✅ 邮箱 IMAP/SMTP 连通性校验通过');
+      } catch (err) {
+        if (box) {
+          box.innerHTML = `<div style="font-size:12.6px;font-weight:800;color:var(--danger)">❌ 连通性校验未通过</div><div class="ls" style="margin-top:3px">${esc(err.message || '请检查账号、专用密码或服务器端口')}</div>`;
+        }
+        toast('校验失败: ' + (err.message || '连接错误'));
+      }
+      break;
+    }
+    case 'preview-email-inbox': {
+      const box = $('emlProbeStatus');
+      if (box) {
+        box.style.display = 'block';
+        box.innerHTML = `<div class="row" style="gap:8px"><div class="spin"></div><span class="ls">正在以只读模式实时同步真实收件箱…</span></div>`;
+      }
+      try {
+        const res = await apiGet('/api/v1/connections/email/inbox?limit=5');
+        const threads = res.threads || [];
+        if (box) {
+          if (!threads.length) {
+            box.innerHTML = `<div style="font-size:12.6px;font-weight:800;color:var(--ok)">📭 已实时同步 ${esc(res.account || '')} (${esc(res.imap_host || 'IMAP')})</div><div class="ls" style="margin-top:3px">当前真实收件箱暂无邮件（0 封），无任何本地伪造样板数据。</div>`;
+          } else {
+            box.innerHTML = `<div style="font-size:12.6px;font-weight:800;color:var(--ok)">📬 实时收件箱最新 ${threads.length} 个会话 (${esc(res.account || '')})</div>` +
+              threads.slice(0, 5).map(t => `<div class="ls" style="margin-top:4px">• <b>${esc(t.subject || '(无主题)')}</b> — ${esc((t.participants || [])[0] || '')}</div>`).join('');
+          }
+        }
+      } catch (err) {
+        if (box) box.innerHTML = `<div class="ls" style="color:var(--danger)">收件箱读取失败: ${esc(err.message)}</div>`;
+      }
+      break;
+    }
+    case 'save-email-config': {
+      const box = $('emlProbeStatus');
+      const payload = collectEmailConfigForm();
+      payload.verify = true;
+      if (!payload.account || !payload.imap_host || !payload.smtp_host) {
+        toast('请完整填写邮箱地址及 IMAP/SMTP 服务器');
+        break;
+      }
+      if (box) {
+        box.style.display = 'block';
+        box.innerHTML = `<div class="row" style="gap:8px"><div class="spin"></div><span class="ls">正在验证邮箱握手并写入 AES-256-GCM 保险箱…</span></div>`;
+      }
+      try {
+        const res = await apiPost('/api/v1/connections', payload);
+        closeSheet('dialogSheet');
+        await renderConnectorsPolicyPanel();
+        loadToday().catch(() => {});
+        const pr = res.probe;
+        toast(pr ? `✅ 已加密绑定 ${payload.account}（收件箱 ${pr.inbox_total || 0} 封）` : `✅ 已加密保存 ${payload.account}`);
+      } catch (err) {
+        if (box) {
+          box.innerHTML = `<div style="font-size:12.6px;font-weight:800;color:var(--danger)">❌ 验证或保存失败</div><div class="ls" style="margin-top:3px">${esc(err.message || '请核对邮箱地址、专用密码与端口')}</div>`;
+        }
+        toast('保存失败: ' + (err.message || '校验未通过'));
+      }
       break;
     }
     case 'connect-connector':

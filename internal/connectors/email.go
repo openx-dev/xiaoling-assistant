@@ -1,6 +1,7 @@
 package connectors
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
@@ -180,6 +181,29 @@ func (h *Hub) ensureSeededInbox(workspaceID string) {
 	_ = h.saveStateLocked()
 }
 
+func (h *Hub) purgeSeededDemoEmails(workspaceID string) {
+	ws := normWS(workspaceID)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ew := h.state.Emails[ws]
+	if ew == nil || len(ew.Messages) == 0 {
+		return
+	}
+	var kept []EmailMessage
+	for _, m := range ew.Messages {
+		fromLow := strings.ToLower(m.From)
+		if strings.Contains(m.MessageID, "@partner.example>") ||
+			strings.Contains(m.MessageID, "@cloud.example>") ||
+			strings.HasSuffix(fromLow, "@xiaoling.local") ||
+			strings.HasSuffix(fromLow, "@xiaoling.cloud") {
+			continue
+		}
+		kept = append(kept, m)
+	}
+	ew.Messages = kept
+	_ = h.saveStateLocked()
+}
+
 func (h *Hub) getOrCreateEmailWSLocked(ws string) *EmailWorkspace {
 	ew, ok := h.state.Emails[ws]
 	if !ok || ew == nil {
@@ -242,12 +266,52 @@ func (h *Hub) SearchEmailThreads(workspaceID, connectionID string, filter EmailF
 	ws := conn.WorkspaceID
 
 	h.mu.RLock()
-	ew, ok := h.state.Emails[ws]
-	var msgs []EmailMessage
-	if ok && ew != nil {
-		msgs = append(msgs, ew.Messages...)
-	}
+	resolver := h.credResolver
 	h.mu.RUnlock()
+
+	var msgs []EmailMessage
+	usedLiveIMAP := false
+	if conn.CredentialHandle != "" && resolver != nil {
+		if rawSecret, rErr := resolver(conn.CredentialHandle); rErr == nil && strings.Contains(rawSecret, "imap_host") {
+			var ec EmailCredentials
+			if json.Unmarshal([]byte(rawSecret), &ec) == nil && strings.TrimSpace(ec.IMAPHost) != "" {
+				fetchLim := filter.Limit * 2
+				if fetchLim < 15 {
+					fetchLim = 15
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				liveMsgs, fErr := FetchIMAPInbox(ctx, ec, fetchLim)
+				cancel()
+				if fErr == nil {
+					usedLiveIMAP = true
+					h.RecordProviderOutcome(ws, conn.ID, true)
+					h.mu.Lock()
+					ew := h.getOrCreateEmailWSLocked(ws)
+					var sentOnly []EmailMessage
+					activeAddr := strings.ToLower(strings.TrimSpace(nonEmpty(ec.From, ec.Username)))
+					for _, em := range ew.Messages {
+						fromLow := strings.ToLower(strings.TrimSpace(em.From))
+						if em.Direction == "SENT" && (activeAddr == "" || strings.Contains(fromLow, activeAddr)) && !isPlaceholderAccount(fromLow) {
+							sentOnly = append(sentOnly, em)
+						}
+					}
+					ew.Messages = append(append([]EmailMessage(nil), liveMsgs...), sentOnly...)
+					_ = h.saveStateLocked()
+					msgs = append(msgs, ew.Messages...)
+					h.mu.Unlock()
+				}
+			}
+		}
+	}
+
+	if !usedLiveIMAP {
+		h.mu.RLock()
+		ew, ok := h.state.Emails[ws]
+		if ok && ew != nil {
+			msgs = append(msgs, ew.Messages...)
+		}
+		h.mu.RUnlock()
+	}
 
 	senderLow := strings.ToLower(strings.TrimSpace(filter.SenderContains))
 	subjLow := strings.ToLower(strings.TrimSpace(filter.SubjectQuery))
@@ -629,20 +693,24 @@ func (h *Hub) SendApprovedDraft(workspaceID, connectionID string, req SendEmailR
 	resolver := h.credResolver
 	h.mu.Unlock()
 
-	// 3. Optional real SMTP transport if credential handle resolves to SMTP JSON credentials
+	// 3. Real SMTP transport if credential handle resolves to EmailCredentials / SMTP JSON credentials
 	if credHandle != "" && resolver != nil {
 		if rawSecret, err := resolver(credHandle); err == nil && strings.Contains(rawSecret, "smtp_host") {
-			var sc smtpCredentials
-			if json.Unmarshal([]byte(rawSecret), &sc) == nil && sc.SMTPHost != "" {
-				if err := sendRealSMTP(sc, providerMsgID, *targetVer); err != nil {
+			var ec EmailCredentials
+			if json.Unmarshal([]byte(rawSecret), &ec) == nil && strings.TrimSpace(ec.SMTPHost) != "" {
+				sctx, scancel := context.WithTimeout(context.Background(), 20*time.Second)
+				sErr := SendRealSMTPEmail(sctx, ec, providerMsgID, *targetVer)
+				scancel()
+				if sErr != nil {
 					h.RecordProviderOutcome(ws, conn.ID, false)
 					return nil, &ConnectorError{
 						Code:      "PROVIDER_LIMIT",
 						Provider:  "email",
-						Message:   fmt.Sprintf("SMTP 投递失败: %v", err),
+						Message:   fmt.Sprintf("SMTP 投递失败: %v", sErr),
 						Retryable: false,
 					}
 				}
+				h.RecordProviderOutcome(ws, conn.ID, true)
 			}
 		}
 	}

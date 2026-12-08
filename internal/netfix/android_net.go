@@ -493,3 +493,87 @@ func ActiveDNSServers() []string {
 	defer dnsMu.RUnlock()
 	return append([]string(nil), dnsServers...)
 }
+
+// NewTLSConfig returns a TLS 1.2+ config backed by Android/Linux/System Root CAs loaded by netfix.
+func NewTLSConfig(serverName string) *tls.Config {
+	InitAndroidLinuxNetworking()
+	return &tls.Config{
+		ServerName: strings.TrimSpace(serverName),
+		MinVersion: tls.VersionTLS12,
+		RootCAs:    rootPool,
+	}
+}
+
+// DialSafeExternalTLS resolves host via netfix DNS failover, enforces SSRF non-private IP checks,
+// and establishes a verified TLS connection (essential for IMAP:993 and SMTP:465 on Android Linux).
+func DialSafeExternalTLS(ctx context.Context, host string, port int, timeout time.Duration) (*tls.Conn, error) {
+	InitAndroidLinuxNetworking()
+	cleanHost := strings.Trim(strings.TrimSpace(host), "[]")
+	if cleanHost == "" || port <= 0 || port > 65535 {
+		return nil, fmt.Errorf("invalid mail server endpoint %q:%d", host, port)
+	}
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	dctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	ips, err := net.DefaultResolver.LookupIPAddr(dctx, cleanHost)
+	if err != nil || len(ips) == 0 {
+		return nil, fmt.Errorf("DNS lookup failed for %q: %w", cleanHost, err)
+	}
+	var targetIP string
+	for _, ia := range ips {
+		if !IsBlockedInternalIP(ia.IP) {
+			targetIP = ia.IP.String()
+			break
+		}
+	}
+	if targetIP == "" {
+		return nil, fmt.Errorf("mail host %q resolved to blocked internal/private IP", cleanHost)
+	}
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 20 * time.Second}
+	rawConn, err := dialer.DialContext(dctx, "tcp", net.JoinHostPort(targetIP, fmt.Sprintf("%d", port)))
+	if err != nil {
+		return nil, err
+	}
+	_ = rawConn.SetDeadline(time.Now().Add(timeout))
+	tlsConn := tls.Client(rawConn, NewTLSConfig(cleanHost))
+	if err := tlsConn.HandshakeContext(dctx); err != nil {
+		_ = rawConn.Close()
+		return nil, err
+	}
+	_ = rawConn.SetDeadline(time.Time{})
+	return tlsConn, nil
+}
+
+// DialSafeExternalTCP resolves host via netfix DNS failover, enforces SSRF checks, and dials plain TCP (for STARTTLS 587/143).
+func DialSafeExternalTCP(ctx context.Context, host string, port int, timeout time.Duration) (net.Conn, error) {
+	InitAndroidLinuxNetworking()
+	cleanHost := strings.Trim(strings.TrimSpace(host), "[]")
+	if cleanHost == "" || port <= 0 || port > 65535 {
+		return nil, fmt.Errorf("invalid mail server endpoint %q:%d", host, port)
+	}
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	dctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	ips, err := net.DefaultResolver.LookupIPAddr(dctx, cleanHost)
+	if err != nil || len(ips) == 0 {
+		return nil, fmt.Errorf("DNS lookup failed for %q: %w", cleanHost, err)
+	}
+	var targetIP string
+	for _, ia := range ips {
+		if !IsBlockedInternalIP(ia.IP) {
+			targetIP = ia.IP.String()
+			break
+		}
+	}
+	if targetIP == "" {
+		return nil, fmt.Errorf("mail host %q resolved to blocked internal/private IP", cleanHost)
+	}
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 20 * time.Second}
+	return dialer.DialContext(dctx, "tcp", net.JoinHostPort(targetIP, fmt.Sprintf("%d", port)))
+}

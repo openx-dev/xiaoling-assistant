@@ -437,13 +437,27 @@ func (e *Engine) GenerateGroundedBriefing(ctx context.Context, workspaceID, tz s
 		if mailOut, mErr := e.tools.ExecuteTool(ctx, ToolCallRequest{
 			WorkspaceID: workspaceID, ConnectorID: "email", ToolName: "email.list", Objective: "过去24小时重点邮件",
 		}); mErr == nil {
-			card.UrgentEmails = []string{
-				"客户 A《Q4 交付排期确认》— 待周三前回复（源线程：mail://thread/thr_101）",
-				"财务部《11 月差旅发票归档》— 截止日期：待确认（源线程：mail://thread/thr_102）",
+			var realLines []string
+			for _, ln := range strings.Split(strings.TrimSpace(mailOut.OutputText), "\n") {
+				clean := strings.TrimSpace(strings.TrimPrefix(ln, "- "))
+				if clean != "" {
+					realLines = append(realLines, clean)
+				}
 			}
-			card.ActionTodos = []string{
-				"回复客户 A 确认周三前交付（需逐次审批发送）",
-				"整理归档 11 月差旅发票（负责人：待确认）",
+			if len(realLines) > 0 {
+				card.UrgentEmails = realLines
+			} else {
+				card.UrgentEmails = []string{"当前已授权收件箱暂无待处理重点邮件"}
+			}
+			if todoOut, tErr := e.tools.ExecuteTool(ctx, ToolCallRequest{
+				WorkspaceID: workspaceID, ConnectorID: "email", ToolName: "todo.extract", Objective: "提取邮件待办事项",
+			}); tErr == nil && strings.TrimSpace(todoOut.OutputText) != "" {
+				for _, tln := range strings.Split(strings.TrimSpace(todoOut.OutputText), "\n") {
+					tclean := strings.TrimSpace(strings.TrimPrefix(tln, "- "))
+					if tclean != "" {
+						card.ActionTodos = append(card.ActionTodos, tclean)
+					}
+				}
 			}
 			card.Sources = append(card.Sources, mailOut.Evidence...)
 		}
@@ -451,7 +465,11 @@ func (e *Engine) GenerateGroundedBriefing(ctx context.Context, workspaceID, tz s
 		card.MissingSources = append(card.MissingSources, "邮箱未连接或已撤销授权（仅展示已授权来源）")
 	}
 
-	card.Headline = fmt.Sprintf("今日共 %d 场会议、%d 封重点邮件、%d 项待办", len(card.Meetings), len(card.UrgentEmails), len(card.ActionTodos))
+	emailCount := len(card.UrgentEmails)
+	if emailCount == 1 && (strings.Contains(card.UrgentEmails[0], "暂无新邮件") || strings.Contains(card.UrgentEmails[0], "暂无待处理")) {
+		emailCount = 0
+	}
+	card.Headline = fmt.Sprintf("今日共 %d 场会议、%d 封重点邮件、%d 项待办", len(card.Meetings), emailCount, len(card.ActionTodos))
 	if len(card.MissingSources) > 0 {
 		card.Headline += "（部分信源待授权）"
 	}

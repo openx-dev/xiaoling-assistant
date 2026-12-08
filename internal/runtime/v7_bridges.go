@@ -428,7 +428,16 @@ func (b *v7ConnectorBridge) RevokeConnector(workspaceID, connectorID string) err
 }
 
 func (b *v7ConnectorBridge) RestoreConnector(workspaceID, connectorID string, scopes []string) {
-	_, _ = b.hub.ConnectDirect(workspaceID, connectorID, "restored@xiaoling.local", scopes, "")
+	hasActive := false
+	for _, c := range b.hub.ListConnections(workspaceID) {
+		if c.Status == "ACTIVE" && (c.ID == connectorID || strings.EqualFold(c.Provider, connectorID)) {
+			hasActive = true
+			break
+		}
+	}
+	if !hasActive {
+		_, _ = b.hub.ConnectDirect(workspaceID, connectorID, "restored@xiaoling.local", scopes, "")
+	}
 	if b.pol != nil {
 		syncActiveConnectorStandingGrants(b.pol, b.hub, workspaceID)
 	}
@@ -451,16 +460,34 @@ func (b *v7ConnectorBridge) ExecuteTool(ctx context.Context, req ToolCallRequest
 		if err != nil {
 			return ToolCallResult{}, fmt.Errorf("%w: %v", ErrScopeRequired, err)
 		}
+		acctLabel := ""
+		imapHost := ""
+		for _, cn := range b.hub.ListConnections(req.WorkspaceID) {
+			if cn.Provider == "email" && cn.Status == "ACTIVE" {
+				acctLabel = cn.AccountLabel
+				if cn.Meta != nil {
+					imapHost = cn.Meta["imap_host"]
+				}
+				break
+			}
+		}
 		var lines []string
 		var evs []store.EvidenceRef
 		for _, th := range threads {
-			lines = append(lines, fmt.Sprintf("- [%s] %s (%s)", th.ThreadID, th.Subject, th.Summary))
+			lines = append(lines, fmt.Sprintf("- [%s] %s — %s", th.ThreadID, th.Subject, th.Summary))
 			evs = append(evs, store.EvidenceRef{
 				SourceID: th.ThreadID, Kind: "email_thread", Title: th.Subject, URI: th.SourceLocator, ClaimType: "fact",
 			})
 		}
+		if len(threads) == 0 && imapHost != "" {
+			emptyNotice := fmt.Sprintf("已实时同步真实收件箱 %s (%s)：当前收件箱暂无新邮件（0 封）", acctLabel, imapHost)
+			lines = append(lines, emptyNotice)
+			evs = append(evs, store.EvidenceRef{
+				SourceID: "imap_live_inbox", Kind: "email_inbox", Title: fmt.Sprintf("IMAP 实时信箱 %s (%s)", acctLabel, imapHost), URI: "mail://inbox/" + acctLabel, ClaimType: "fact",
+			})
+		}
 		return ToolCallResult{
-			Summary:    fmt.Sprintf("已安全读取 %d 个邮件线程", len(threads)),
+			Summary:    fmt.Sprintf("已安全读取 %s 收件箱（%d 个邮件线程）", nonEmptyStrRT(acctLabel, "邮箱"), len(threads)),
 			OutputText: strings.Join(lines, "\n"),
 			Evidence:   evs,
 			ActualCost: 0.3,

@@ -197,7 +197,7 @@ func TestCloudDispatcherCrossTenantIsolationAndAuthFlows(t *testing.T) {
 			}
 		}
 		if pub == "/healthz" {
-			if data["build_id"] != "v7.1.0-hybrid-cloud-verified" || data["deploy_mode"] != "cloud" {
+			if data["build_id"] != web.EngineBuildID || data["deploy_mode"] != "cloud" {
 				t.Fatalf("unexpected /healthz payload: %+v", data)
 			}
 		}
