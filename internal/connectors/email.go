@@ -688,7 +688,14 @@ func (h *Hub) SendApprovedDraft(workspaceID, connectionID string, req SendEmailR
 	}
 
 	now := time.Now().UTC()
-	providerMsgID := fmt.Sprintf("<xl-%s-%d@mail.xiaoling.verified>", req.ActionID, now.UnixNano())
+	msgDomain := "mail.xiaoling.verified"
+	if atIdx := strings.LastIndex(conn.AccountLabel, "@"); atIdx > 0 && !isPlaceholderAccount(conn.AccountLabel) {
+		candDom := strings.TrimSpace(conn.AccountLabel[atIdx+1:])
+		if candDom != "" && strings.Contains(candDom, ".") {
+			msgDomain = candDom
+		}
+	}
+	providerMsgID := fmt.Sprintf("<xl-%s-%d@%s>", req.ActionID, now.UnixNano(), msgDomain)
 	credHandle := conn.CredentialHandle
 	resolver := h.credResolver
 	h.mu.Unlock()

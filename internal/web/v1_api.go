@@ -1280,6 +1280,7 @@ func decorateRunForJSON(r store.RunRecord) map[string]any {
 		"max_budget":          r.Contract.MaxCostBudget,
 		"error_code":          r.ErrorCode,
 		"result_summary":      r.ResultSummary,
+		"result_markdown":     r.ResultMarkdown,
 		"last_error":          lastErr,
 		"rating":              r.UserRating,
 		"created_at":          r.CreatedAt,
@@ -1298,6 +1299,11 @@ func (c *Console) decorateRunWithArtifacts(wsID string, r store.RunRecord) map[s
 		}
 		if len(arts) > 0 {
 			out["artifacts"] = arts
+		}
+	}
+	if r.PendingApprovalID != "" && c != nil && c.v7Runtime != nil && c.v7Runtime.Policy() != nil {
+		if ap, err := c.v7Runtime.Policy().GetApproval(wsID, r.PendingApprovalID); err == nil && ap != nil {
+			out["pending_approval"] = c.decorateApprovalView(wsID, *ap)
 		}
 	}
 	return out
@@ -1960,10 +1966,14 @@ func (c *Console) handleV1ApprovalByID(w http.ResponseWriter, r *http.Request) {
 			c.mapAndWriteErr(w, r, err)
 			return
 		}
+		var resumedOut any
+		if resumedRun != nil {
+			resumedOut = c.decorateRunWithArtifacts(wsID, *resumedRun)
+		}
 		writeJSON(w, r, http.StatusOK, map[string]any{
 			"ok":       true,
 			"approval": ticket,
-			"run":      decorateRunPtr(resumedRun),
+			"run":      resumedOut,
 		})
 		return
 	}

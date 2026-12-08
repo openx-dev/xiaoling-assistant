@@ -578,6 +578,7 @@ func connectAndAuthSMTP(ctx context.Context, cfg EmailCredentials) (*smtp.Client
 		if err != nil {
 			return nil, err
 		}
+		_ = tlsConn.SetDeadline(time.Now().Add(20 * time.Second))
 		c, err := smtp.NewClient(tlsConn, cfg.SMTPHost)
 		if err != nil {
 			_ = tlsConn.Close()
@@ -589,6 +590,7 @@ func connectAndAuthSMTP(ctx context.Context, cfg EmailCredentials) (*smtp.Client
 		if err != nil {
 			return nil, err
 		}
+		_ = tcpConn.SetDeadline(time.Now().Add(20 * time.Second))
 		c, err := smtp.NewClient(tcpConn, cfg.SMTPHost)
 		if err != nil {
 			_ = tcpConn.Close()
@@ -651,7 +653,8 @@ func SendRealSMTPEmail(ctx context.Context, cfg EmailCredentials, msgID string, 
 	msg.WriteString("MIME-Version: 1.0\r\n")
 	msg.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
 	msg.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
-	b64Body := base64.StdEncoding.EncodeToString([]byte(ver.Body))
+	normBody := strings.ReplaceAll(strings.ReplaceAll(ver.Body, "\r\n", "\n"), "\n", "\r\n")
+	b64Body := base64.StdEncoding.EncodeToString([]byte(normBody))
 	for i := 0; i < len(b64Body); i += 76 {
 		end := i + 76
 		if end > len(b64Body) {

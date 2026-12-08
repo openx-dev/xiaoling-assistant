@@ -2107,7 +2107,9 @@ function runStateBadgeHTML(status) {
     PAUSED: ['st-wait', '⏸ 已暂停'],
     WAIT_INPUT: ['st-wait', '待补充信息'],
     WAIT_APPROVAL: ['st-wait', '🛡️ 待确认'],
+    WAITING_APPROVAL: ['st-wait', '🛡️ 待确认'],
     WAIT_EXTERNAL: ['st-wait', '🧑‍💻 待辅助验证'],
+    WAITING_EXTERNAL: ['st-wait', '🧑‍💻 待辅助验证'],
     VERIFYING: ['st-unk', '核验回执中'],
     UNKNOWN: ['st-unk', '⚠️ 需核对回执'],
     SUCCEEDED: ['st-done', '✓ 已完成'],
@@ -2576,6 +2578,50 @@ function renderMessageStream() {
           </div>
         </div>
       </details>`;
+
+      // Inline L3 Approval & Draft Preview Card right inside the chat message bubble!
+      if (st === 'WAIT_APPROVAL') {
+        const ap = (runObj && runObj.pending_approval)
+          || (runObj && runObj.pending_approval_id ? state.approvals.find(x => (x.id || x.approval_id) === runObj.pending_approval_id) : null)
+          || null;
+        const aprId = (ap && (ap.id || ap.approval_id)) || (runObj && runObj.pending_approval_id) || '';
+        const apParams = (ap && (ap.params || ap.normalized_params || ap.proposal)) || {};
+        const apFrom = String(apParams.from || apParams.account || (ap && ap.account) || '').trim();
+        const apTo = Array.isArray(apParams.to) ? apParams.to.join(', ') : String(apParams.to || (ap && ap.target) || '').trim();
+        const apSubj = String(apParams.subject || apParams.title || '').trim();
+        const apBody = String(apParams.body || apParams.content || '').trim();
+        const isMail = String((ap && (ap.tool_name || ap.tool)) || '').includes('email') || Boolean(apTo || apSubj);
+        cardHTML += `<div class="card warn-card" style="margin-top:6px;margin-bottom:4px;padding:11px 13px">
+          <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px">
+            <b style="font-size:13px">${isMail ? '✉️ 待您确认外发邮件草稿' : '🛡️ 待您确认敏感外部操作'}</b>
+            <span class="tag l3">L3 逐次确认</span>
+          </div>
+          <div class="ls" style="line-height:1.58">
+            ${apFrom ? `发件账号：<b>${esc(apFrom)}</b><br/>` : ''}
+            ${apTo ? `收件对象：<b>${esc(apTo)}</b><br/>` : ''}
+            ${apSubj ? `邮件主题：<b>${esc(apSubj)}</b>` : ''}
+            ${(!apTo && !apSubj && runObj && runObj.result_summary) ? esc(runObj.result_summary) : ''}
+          </div>
+          ${apBody ? `<div style="margin-top:7px;padding:8px 10px;border-radius:9px;background:var(--bg);border:1px solid var(--line);font-size:12.6px;line-height:1.56;white-space:pre-wrap;overflow-wrap:anywhere">${esc(apBody)}</div>` : ''}
+          ${aprId ? `<div class="row" style="gap:7px;margin-top:9px">
+            <button class="btn sm ai grow" data-action="quick-approve-inline" data-id="${esc(aprId)}" data-run-id="${esc(rid)}">✓ 批准并立即发送</button>
+            <button class="btn sm sec" data-action="open-s06" data-id="${esc(aprId)}">详情 / 拒绝</button>
+          </div>` : ''}
+        </div>`;
+      } else if (st === 'SUCCEEDED' && runObj && Array.isArray(runObj.receipts)) {
+        const extReceipts = runObj.receipts.filter(rc => !String(rc.tool || '').endsWith('.draft'));
+        if (extReceipts.length) {
+          cardHTML += `<div class="card" style="margin-top:6px;margin-bottom:4px;padding:10px 13px;border-color:rgba(16,185,129,.45);background:rgba(16,185,129,.08)">
+            <div style="font-size:13px;font-weight:800;color:var(--ok)">✅ 外部投递已完成并核验服务商回执</div>
+            ${extReceipts.map(rc => `<div class="ls" style="margin-top:4px;line-height:1.52"><b>${esc(rc.summary || rc.tool || '已成功发出')}</b>${(rc.provider_ref_id || rc.receipt_id) ? `<br/>投递回执号：<code style="font-size:11.2px">${esc(rc.provider_ref_id || rc.receipt_id)}</code>` : ''}</div>`).join('')}
+          </div>`;
+        }
+      } else if (st === 'FAILED' && runObj && (runObj.result_summary || runObj.last_error)) {
+        cardHTML += `<div class="card danger-card" style="margin-top:6px;margin-bottom:4px;padding:10px 13px">
+          <div style="font-size:12.8px;font-weight:800;color:var(--danger)">⚠️ 执行未完成</div>
+          <div class="ls" style="margin-top:3px">${esc(runObj.result_summary || runObj.last_error)}</div>
+        </div>`;
+      }
     }
 
     if (m.pending_stream) {
@@ -2707,7 +2753,8 @@ async function sendDelegateMessage(overrideText) {
       optimisticBot.used_memory_ids = res.used_memory_ids || rm.used_memory_ids || [];
       if (res.run) {
         upsertRunLocal(res.run);
-        selectRunForInspector(res.run.id);
+        selectRunForInspector(res.run.id, true);
+        pollActiveRunUntilSettled(res.run.id);
       }
       if (state.autoSpeak && optimisticBot.content) speakText(optimisticBot.content);
     } else {
@@ -2796,6 +2843,41 @@ function upsertRunLocal(runObj) {
   const idx = state.runs.findIndex(r => r.id === runObj.id);
   if (idx >= 0) state.runs[idx] = Object.assign({}, state.runs[idx], runObj);
   else state.runs.unshift(runObj);
+  if (runObj.pending_approval && (runObj.pending_approval.id || runObj.pending_approval.approval_id)) {
+    const aid = runObj.pending_approval.id || runObj.pending_approval.approval_id;
+    const aIdx = state.approvals.findIndex(x => (x.id || x.approval_id) === aid);
+    if (aIdx >= 0) state.approvals[aIdx] = runObj.pending_approval;
+    else state.approvals.unshift(runObj.pending_approval);
+  }
+}
+
+const _activeRunPollers = {};
+function pollActiveRunUntilSettled(runId) {
+  if (!runId || _activeRunPollers[runId]) return;
+  let ticks = 0;
+  _activeRunPollers[runId] = setInterval(async () => {
+    ticks++;
+    try {
+      const det = await apiGet(`/api/v1/runs/${encodeURIComponent(runId)}`);
+      const r = det && det.run;
+      if (r) {
+        upsertRunLocal(r);
+        if (state.activeTab === 'delegate') renderMessageStream();
+        if (state.activeTab === 'tasks' && state.tasksSub === 'runs') renderRunsList();
+        const st = String(r.state || r.status || '').toUpperCase();
+        if (!['CREATED', 'PLANNING', 'QUEUED', 'RUNNING', 'VERIFYING'].includes(st) || ticks >= 20) {
+          clearInterval(_activeRunPollers[runId]);
+          delete _activeRunPollers[runId];
+          if (st === 'WAIT_APPROVAL') refreshToday();
+        }
+      }
+    } catch (_) {
+      if (ticks >= 10) {
+        clearInterval(_activeRunPollers[runId]);
+        delete _activeRunPollers[runId];
+      }
+    }
+  }, 1100);
 }
 
 async function refreshTasksPane() {
@@ -2926,6 +3008,7 @@ function buildRunDetailHTML(detail) {
     <div class="lt" style="margin-top:7px;font-size:14.5px">${esc(gs.goal || r.title || r.goal || '')}</div>
     ${summaryBannerHTML}
     <div class="row-wrap" style="margin-top:9px;gap:6px">
+      ${st === 'WAIT_APPROVAL' && r.pending_approval_id ? `<button class="btn xs ai" data-action="quick-approve-inline" data-id="${esc(r.pending_approval_id)}" data-run-id="${esc(r.id)}">✓ 批准并立即发送</button><button class="btn xs sec" data-action="open-s06" data-id="${esc(r.pending_approval_id)}">详情 / 拒绝</button>` : ''}
       ${['RUNNING', 'QUEUED', 'PLANNING'].includes(st) ? `<button class="btn xs sec" data-action="control-run" data-id="${esc(r.id)}" data-ctrl="pause" data-ver="${ver}">⏸ 暂停</button>` : ''}
       ${st === 'PAUSED' ? `<button class="btn xs ai" data-action="control-run" data-id="${esc(r.id)}" data-ctrl="resume" data-ver="${ver}">▶ 继续执行</button>` : ''}
       ${isRunActiveState(st) ? `<button class="btn xs danger" data-action="control-run" data-id="${esc(r.id)}" data-ctrl="cancel" data-ver="${ver}">⏹ 取消任务</button>` : ''}
@@ -4030,14 +4113,16 @@ async function submitS06Decision(decision) {
     if (!verified) { toast('机主身份核验已取消'); return; }
   }
   try {
-    await apiPost(`/api/v1/approvals/${encodeURIComponent(appId)}/decide`, {
+    const res = await apiPost(`/api/v1/approvals/${encodeURIComponent(appId)}/decide`, {
       decision,
       proposal_hash: ap.proposal_hash,
       nonce: ap.nonce,
       revision: ap.revision || 1
     });
+    if (res && res.run) upsertRunLocal(res.run);
     closeSheet('s06ApprovalSheet');
-    toast(decision === 'approve' ? '✓ 加密核验通过，已放行本次操作' : '✕ 已拒绝并拦截该高风险操作');
+    toast(decision === 'approve' ? '✅ 核验通过，已正式执行并取得回执' : '✕ 已拒绝并拦截该高风险操作');
+    if (state.activeTab === 'delegate') renderMessageStream();
     refreshToday();
     if (state.selectedRunId) selectRunForInspector(state.selectedRunId, true);
   } catch (err) {
@@ -4983,6 +5068,62 @@ document.addEventListener('click', async e => {
     case 'open-s06':
       openS06ApprovalSheet(btn.dataset.id);
       break;
+    case 'quick-approve-inline': {
+      const appId = btn.dataset.id;
+      const runId = btn.dataset.runId || '';
+      if (!appId) break;
+      let ap = state.approvals.find(x => (x.id || x.approval_id) === appId);
+      if (!ap && runId) {
+        const ro = state.runs.find(r => r.id === runId);
+        if (ro && ro.pending_approval) ap = ro.pending_approval;
+      }
+      if (!ap) {
+        const listRes = await apiGet('/api/v1/approvals').catch(() => ({ approvals: [] }));
+        const list = listRes.approvals || listRes.items || [];
+        state.approvals = list;
+        ap = list.find(x => (x.id || x.approval_id) === appId);
+      }
+      if (!ap) {
+        toast('未找到待处理的审批单或已处理');
+        break;
+      }
+      const verified = await verifyDeviceBiometricIfAvailable('确认批准发送外部邮件', ap.target || ap.tool_name || 'email.send');
+      if (!verified) {
+        toast('机主身份核验已取消');
+        break;
+      }
+      const origTxt = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '⏳ 正在通过 SMTP 正式发信…';
+      try {
+        const res = await apiPost(`/api/v1/approvals/${encodeURIComponent(appId)}/decide`, {
+          decision: 'approve',
+          proposal_hash: ap.proposal_hash,
+          nonce: ap.nonce,
+          revision: ap.revision || 1
+        });
+        if (res && res.run) upsertRunLocal(res.run);
+        else if (runId) {
+          const det = await apiGet(`/api/v1/runs/${encodeURIComponent(runId)}`).catch(() => null);
+          if (det && det.run) upsertRunLocal(det.run);
+        }
+        state.approvals = state.approvals.filter(x => (x.id || x.approval_id) !== appId);
+        renderMessageStream();
+        refreshToday();
+        if (state.selectedRunId) selectRunForInspector(state.selectedRunId, true);
+        const stNow = String((res && res.run && (res.run.state || res.run.status)) || '').toUpperCase();
+        if (stNow === 'FAILED') {
+          toast('❌ 发送失败: ' + ((res.run && res.run.result_summary) || '请检查网络或邮箱状态'));
+        } else {
+          toast('✅ 邮件已通过真实 SMTP 正式发出');
+        }
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = origTxt;
+        toast('发送审批未通过: ' + (err.message || '请刷新重试'));
+      }
+      break;
+    }
     case 'decide-s06':
       submitS06Decision(btn.dataset.decision);
       break;

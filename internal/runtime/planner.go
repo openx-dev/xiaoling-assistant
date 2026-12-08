@@ -22,9 +22,15 @@ type TurnClassification struct {
 }
 
 var (
-	reGroupMention = regexp.MustCompile(`@(researcher|doc_writer|inbox_steward|calendar_coord|web_executor|data_analyst|safety_reviewer|研究分析员|文档制作员|收件箱管家|日程协调员|网页执行员|数据整理员|安全复核员)`)
-	reEmailAddr    = regexp.MustCompile(`[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`)
-	reDateOrDays   = regexp.MustCompile(`(\d{1,2}\s*月\s*\d{1,2}\s*[日号]|20\d{2}-\d{1,2}-\d{1,2}|\d{1,2}\s*[天日晚]|[一二两三四五六七八九十]\s*[天日晚]|明天|后天|下周|周末)`)
+	reGroupMention    = regexp.MustCompile(`@(researcher|doc_writer|inbox_steward|calendar_coord|web_executor|data_analyst|safety_reviewer|研究分析员|文档制作员|收件箱管家|日程协调员|网页执行员|数据整理员|安全复核员)`)
+	reEmailAddr       = regexp.MustCompile(`[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`)
+	reDateOrDays      = regexp.MustCompile(`(\d{1,2}\s*月\s*\d{1,2}\s*[日号]|20\d{2}-\d{1,2}-\d{1,2}|\d{1,2}\s*[天日晚]|[一二两三四五六七八九十]\s*[天日晚]|明天|后天|下周|周末)`)
+	reEmailSendIntent = regexp.MustCompile(`(?i)(send\s+(an?\s+)?(email|mail)|reply\s+to|mail\s+to|write\s+(an?\s+)?(email|mail)|(发|发送|寄|写|回|回复|补发|重发|转发)[^，。！？\n]{0,16}(邮件|信件|信|mail)|给[^，。！？\n]{1,48}(发|发送|写|寄|回)[^，。！？\n]{0,12}(邮件|信|一封|个)?|(用|使用|通过)[^，。！？\n]{1,48}邮箱[^，。！？\n]{0,36}(给|向|发|写))`)
+	reSenderAddr      = regexp.MustCompile(`(?i)(?:用|使用|通过|从|发件人[:：\s]*|from\s+)\s*([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,})`)
+	reRecipientAddr   = regexp.MustCompile(`(?i)(?:发给|寄给|发送给|写给|回复给|回给|收件人[:：\s]*|给|向|to\s+)\s*([a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,})`)
+	reExplicitSubject = regexp.MustCompile(`(?i)(?:主题|标题|subject)\s*[:：为是]\s*([^\n，。；;]+)`)
+	reExplicitBody    = regexp.MustCompile(`(?is)(?:正文|内容|邮件内容|body)\s*[:：为是]\s*(.+)$`)
+	reSpeechClause    = regexp.MustCompile(`(?is)(?:告诉[他她它您对方]?|通知[他她它您对方]?|转告[他她它您对方]?|跟[他她它您]说|对[他她它您]说|向[他她它您]说明|[，,、\s]+说|内容是|说一下|讲一下|about\s+|saying\s+)[:：，,\s]*(.+)$`)
 )
 
 func mapChineseRoleMention(tok string) string {
@@ -91,19 +97,32 @@ func PlanUserTurn(msg string, attachments []store.AttachmentRef, defaultMaxBudge
 		return out
 	}
 
+	// 3b. Conversational delivery/task status follow-ups ("邮件发送了吗", "不行呀邮件没发送成功") stay inline Q&A backed by live Run state!
+	isMailStatusFollowup := !reEmailAddr.MatchString(trimmed) && len(attachments) == 0 &&
+		containsAnyKw(trimmed, "发送了吗", "发了吗", "发出去", "发成功", "没发送成功", "没发成功", "没发出去", "收到没", "发了没", "怎么没发", "为什么没发")
+	if isMailStatusFollowup {
+		return out
+	}
+
 	// 4. Identify actionable categories & required deliverables (Chinese + English)
 	wantsXLSX := containsAnyKw(lower, "xlsx", "excel", "spreadsheet", "table", "表格", "台账", "数据表", "汇总表", "报销单")
 	wantsDOCX := containsAnyKw(lower, "docx", "word", "research report", "report", "研究报告", "专题报告", "投研报告", "深度报告")
 	wantsPDF := containsAnyKw(lower, "pdf")
-	wantsEmailSend := containsAnyKw(lower, "send email", "reply to") || containsAnyKw(trimmed, "回信", "发邮件", "发送邮件", "发给客户", "回复客户", "群发")
-	wantsEmailRead := wantsEmailSend || containsAnyKw(lower, "inbox", "email") || containsAnyKw(trimmed, "邮件", "收件箱", "简报", "整理过去24小时")
+	wantsEmailSend := reEmailSendIntent.MatchString(trimmed) ||
+		containsAnyKw(lower, "send email", "reply to") ||
+		containsAnyKw(trimmed, "回信", "发邮件", "发个邮件", "发封邮件", "发一封邮件", "写邮件", "写封邮件", "写一封邮件", "发送邮件", "发给客户", "回复客户", "群发")
+	explicitEmailRead := containsAnyKw(lower, "inbox", "unread", "check email", "read email", "summarize email") ||
+		containsAnyKw(trimmed, "收件箱", "未读", "查收", "查看邮件", "看下邮件", "看看邮件", "查一下邮件", "读取邮件", "整理过去", "整理邮件", "简报") ||
+		(!wantsEmailSend && containsAnyKw(trimmed, "邮件")) ||
+		(wantsEmailSend && !reEmailAddr.MatchString(trimmed) && containsAnyKw(trimmed, "原线程", "回复", "回信"))
+	wantsEmailRead := explicitEmailRead
 	wantsCalendarWrite := containsAnyKw(lower, "schedule meeting", "create event") || containsAnyKw(trimmed, "发邀请", "创建会议", "安排会议", "写入日历", "加到日历", "预订日程")
 	wantsCalendarRead := wantsCalendarWrite || containsAnyKw(lower, "calendar", "free/busy") || containsAnyKw(trimmed, "日程", "日历", "空闲", "冲突")
 	wantsTravel := containsAnyKw(lower, "itinerary", "trip to") || containsAnyKw(trimmed, "行程", "去大阪", "去京都", "旅游", "旅行", "自由行", "差旅", "酒店")
 	wantsResearch := wantsDOCX || containsAnyKw(lower, "research", "delegate", "analyze") || containsAnyKw(trimmed, "深度研究", "投研", "产业链", "竞品", "调研", "交叉核验", "会诊", "多角度")
 	wantsFileOps := len(attachments) > 0 || wantsXLSX || wantsPDF || containsAnyKw(lower, "generate", "export") || containsAnyKw(trimmed, "归类", "提取附件", "解析文档")
 
-	if !wantsEmailRead && !wantsCalendarRead && !wantsTravel && !wantsResearch && !wantsFileOps && out.DirectAssignedAgent == "" {
+	if !wantsEmailSend && !wantsEmailRead && !wantsCalendarRead && !wantsTravel && !wantsResearch && !wantsFileOps && out.DirectAssignedAgent == "" {
 		// Short casual / creative chat stays fast inline turn
 		return out
 	}
@@ -137,6 +156,11 @@ func PlanUserTurn(msg string, attachments []store.AttachmentRef, defaultMaxBudge
 			Kind: "pdf", Format: "pdf", Title: truncateForStep(trimmed, 22) + " · PDF 归档", MustVerify: true,
 		})
 	}
+	if len(spec.Deliverables) == 0 && wantsEmailSend && !wantsEmailRead && !wantsCalendarRead {
+		spec.Deliverables = []store.DeliverableSpec{{
+			Kind: "email_draft", Format: "email_draft", Title: "经审批发送邮件与投递回执", MustVerify: false,
+		}}
+	}
 	if len(spec.Deliverables) == 0 && (wantsTravel || wantsEmailRead || wantsFileOps) {
 		spec.Deliverables = append(spec.Deliverables, store.DeliverableSpec{
 			Kind: "md", Format: "md", Title: truncateForStep(trimmed, 22) + " · 交付摘要", MustVerify: true,
@@ -160,9 +184,14 @@ func PlanUserTurn(msg string, attachments []store.AttachmentRef, defaultMaxBudge
 	now := time.Now()
 
 	switch {
-	case wantsEmailRead || wantsCalendarRead:
+	case wantsEmailSend || wantsEmailRead || wantsCalendarRead:
 		out.Category = "inbox"
-		spec.AllowedScopes = []string{"email:read", "calendar:read"}
+		if wantsEmailRead {
+			spec.AllowedScopes = append(spec.AllowedScopes, "email:read")
+		}
+		if wantsCalendarRead {
+			spec.AllowedScopes = append(spec.AllowedScopes, "calendar:read")
+		}
 		var depIDs []string
 		if wantsEmailRead {
 			sMail := store.PlanStep{
@@ -192,21 +221,36 @@ func PlanUserTurn(msg string, attachments []store.AttachmentRef, defaultMaxBudge
 		}
 		if wantsEmailSend {
 			spec.AllowedScopes = append(spec.AllowedScopes, "email:draft", "email:send")
-			recipient := extractRecipient(trimmed)
+			fromHint, recipient, subj, bodyText := extractEmailComposeFields(trimmed)
+			draftParams := map[string]any{
+				"to":           recipient,
+				"subject":      subj,
+				"body":         bodyText,
+				"auto_compose": true,
+			}
+			sendParams := map[string]any{
+				"to":      recipient,
+				"subject": subj,
+				"body":    bodyText,
+			}
+			if fromHint != "" {
+				draftParams["from"] = fromHint
+				sendParams["from"] = fromHint
+			}
 			sDraft := store.PlanStep{
 				StepID: "step_mail_draft", Index: len(steps) + 1,
-				Title: "生成回信草稿并对比收件人/正文", AssignedRole: "inbox_steward",
+				Title: fmt.Sprintf("智能拟定致 %s 的邮件草稿", recipient), AssignedRole: "inbox_steward",
 				ToolName: "email.draft", ConnectorID: "email", RiskLevel: "L2",
-				DependsOn: append([]string(nil), depIDs...), Idempotent: true, EstCost: 0.4, State: "pending",
-				Params: map[string]any{"to": recipient, "subject": "项目进度与事项确认", "body": trimmed},
+				DependsOn: append([]string(nil), depIDs...), Idempotent: true, EstCost: 0.25, State: "pending",
+				Params: draftParams,
 			}
 			steps = append(steps, sDraft)
 			sSend := store.PlanStep{
 				StepID: "step_mail_send", Index: len(steps) + 1,
-				Title: "经机主逐次审批后正式发送邮件并核验回执", AssignedRole: "inbox_steward",
+				Title: fmt.Sprintf("经机主确认后向 %s 正式发送邮件并核验回执", recipient), AssignedRole: "inbox_steward",
 				ToolName: "email.send", ConnectorID: "email", RiskLevel: "L3",
-				DependsOn: []string{sDraft.StepID}, Idempotent: false, EstCost: 0.5, State: "pending",
-				Params: map[string]any{"to": recipient, "subject": "项目进度与事项确认"},
+				DependsOn: []string{sDraft.StepID}, Idempotent: false, EstCost: 0.35, State: "pending",
+				Params: sendParams,
 			}
 			steps = append(steps, sSend)
 		}
@@ -338,13 +382,76 @@ func chooseWriterRole(format string) string {
 }
 
 func extractRecipient(text string) string {
-	if m := reEmailAddr.FindString(text); m != "" {
-		return m
+	_, to, _, _ := extractEmailComposeFields(text)
+	return to
+}
+
+// extractEmailComposeFields distinguishes sender ("用 bot@corp.example") vs recipient ("给 lead@corp.example")
+// and extracts a clean, natural email subject and body from conversational Chinese/English prompts.
+func extractEmailComposeFields(text string) (fromHint string, recipient string, subject string, body string) {
+	trimmed := strings.TrimSpace(text)
+
+	if sm := reSenderAddr.FindStringSubmatch(trimmed); len(sm) >= 2 {
+		fromHint = strings.TrimSpace(sm[1])
 	}
-	if strings.Contains(text, "客户 A") || strings.Contains(text, "客户A") {
-		return "client-a@partner.example.com"
+	if rm := reRecipientAddr.FindAllStringSubmatch(trimmed, -1); len(rm) > 0 {
+		for _, m := range rm {
+			if len(m) >= 2 && !strings.EqualFold(strings.TrimSpace(m[1]), fromHint) {
+				recipient = strings.TrimSpace(m[1])
+				break
+			}
+		}
+		if recipient == "" && len(rm[0]) >= 2 {
+			recipient = strings.TrimSpace(rm[0][1])
+		}
 	}
-	return "contact@example.com"
+	if recipient == "" {
+		allAddrs := reEmailAddr.FindAllString(trimmed, -1)
+		for _, a := range allAddrs {
+			if !strings.EqualFold(a, fromHint) {
+				recipient = a
+				break
+			}
+		}
+		if recipient == "" && len(allAddrs) > 0 {
+			recipient = allAddrs[0]
+		}
+	}
+	if recipient == "" {
+		if strings.Contains(trimmed, "客户 A") || strings.Contains(trimmed, "客户A") {
+			recipient = "client-a@partner.example.com"
+		} else {
+			recipient = "contact@example.com"
+		}
+	}
+
+	if subM := reExplicitSubject.FindStringSubmatch(trimmed); len(subM) >= 2 {
+		subject = strings.Trim(strings.TrimSpace(subM[1]), "“”\"'。；; ")
+	}
+	if bodyM := reExplicitBody.FindStringSubmatch(trimmed); len(bodyM) >= 2 {
+		body = strings.TrimSpace(bodyM[1])
+	}
+
+	if body == "" {
+		if spM := reSpeechClause.FindStringSubmatch(trimmed); len(spM) >= 2 {
+			core := strings.Trim(strings.TrimSpace(spM[1]), "“”\"' ")
+			if core != "" {
+				if subject == "" {
+					subject = truncateForStep(strings.TrimRight(core, "。！!？? "), 24)
+				}
+				cleanCore := strings.TrimRight(core, "。！! ")
+				body = fmt.Sprintf("您好，\n\n%s。\n\n祝好！", cleanCore)
+			}
+		}
+	}
+
+	if subject == "" {
+		subject = "事项告知与沟通"
+	}
+	if body == "" {
+		body = trimmed
+	}
+	return fromHint, recipient, subject, body
 }
 
 func containsAnyKw(s string, kws ...string) bool {

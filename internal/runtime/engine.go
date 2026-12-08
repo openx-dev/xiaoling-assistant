@@ -373,6 +373,39 @@ func (e *Engine) composeQuickQAReply(ctx context.Context, wsID, text string, dec
 		}
 		return fmt.Sprintf("已记录您的偏好与执行准则（生效范围：**%s**）：\n> %s\n\n后续相关任务将自动遵循该准则，您也可在「我的 → 记忆」中随时审阅或撤销。", scopeName, dec.RuleText)
 	}
+	// If user is asking about email/task delivery status ("邮件发送了吗", "为什么没发出去"), answer grounded in actual Run & Approval state!
+	if containsAnyKw(text, "发送了吗", "发了吗", "发出去", "发成功", "没发送成功", "没发成功", "没发出去", "收到没", "发了没", "怎么没发", "为什么没发") {
+		pendingAprs := e.policy.ListApprovals(wsID, "PENDING")
+		for _, ap := range pendingAprs {
+			if ap.ToolName == "email.send" {
+				if ap.RunID != "" {
+					if rCheck, rErr := e.store.GetRun(wsID, ap.RunID); rErr != nil || rCheck == nil || rCheck.State != store.RunStateWaitApproval {
+						continue
+					}
+				}
+				return fmt.Sprintf("邮件草稿已为您准备好（收件人：**%s**），目前处于 **🛡️ 待机主确认 (`WAIT_APPROVAL`)** 状态，尚未对外发出。\n\n> 为保护您的邮箱安全，外发邮件属于 L3 敏感操作，请点击上方卡片中的 **「✓ 批准并立即发送」** 按钮，确认后将立即通过真实 SMTP 发出。", nonEmptyStrRT(ap.Target, "目标邮箱"))
+			}
+		}
+		var latestRcpt *store.ActionReceipt
+		for _, rn := range e.store.AllRunsRawSnapshot() {
+			if rn.WorkspaceID != wsID {
+				continue
+			}
+			for i := range rn.Receipts {
+				rc := rn.Receipts[i]
+				if rc.Tool == "email.send" && rc.ProviderRefID != "" {
+					if latestRcpt == nil || rc.VerifiedAt.After(latestRcpt.VerifiedAt) {
+						cp := rc
+						latestRcpt = &cp
+					}
+				}
+			}
+		}
+		if latestRcpt != nil {
+			return fmt.Sprintf("✅ 最近一封邮件已通过 SMTP 正式发出（收件人：**%s** · 服务商投递回执：`%s`）。", nonEmptyStrRT(latestRcpt.Target, "目标邮箱"), latestRcpt.ProviderRefID)
+		}
+		return "目前尚未有已正式发出的外部邮件记录。您可以直接对我说：**“发个邮件给 xxx@domain.com，告诉他……”**，我会立即为您拟定邮件草稿并弹出 **「✓ 批准并立即发送」** 确认卡片。"
+	}
 	if e.model != nil {
 		ans, _, _, err := e.model.Generate(ctx, ModelCallRequest{
 			WorkspaceID:  wsID,
@@ -751,20 +784,21 @@ func (e *Engine) executeRun(parentCtx context.Context, wsID, runID string) {
 
 		// Execute ready independent steps in parallel!
 		type stepOutcome struct {
-			idx       int
-			newState  string
-			summary   string
-			output    string
-			evidence  []store.EvidenceRef
-			actionID  string
-			approval  *ApprovalTicketView
-			takeover  *TakeoverTicketView
-			receipt   *store.ActionReceipt
-			artID     string
-			cost      float64
-			errCode   string
-			errMsg    string
-			ambiguous bool
+			idx            int
+			newState       string
+			summary        string
+			output         string
+			evidence       []store.EvidenceRef
+			actionID       string
+			approval       *ApprovalTicketView
+			takeover       *TakeoverTicketView
+			receipt        *store.ActionReceipt
+			artID          string
+			cost           float64
+			errCode        string
+			errMsg         string
+			ambiguous      bool
+			composedParams map[string]any
 		}
 		outcomes := make([]stepOutcome, len(readyIndices))
 		var swg sync.WaitGroup
@@ -831,6 +865,19 @@ func (e *Engine) executeRun(parentCtx context.Context, wsID, runID string) {
 					r.StepsExecuted++
 					if oc.idx+1 > r.CheckpointStepIdx {
 						r.CheckpointStepIdx = oc.idx + 1
+					}
+					// Propagate composed draft parameters (subject, body, to, draft_id) from email.draft (L2) into dependent email.send (L3) BEFORE L3 approval ticket creation!
+					if ps.ToolName == "email.draft" && len(oc.composedParams) > 0 {
+						for j := range r.Plan.Steps {
+							if r.Plan.Steps[j].ToolName == "email.send" && r.Plan.Steps[j].State == "pending" {
+								if r.Plan.Steps[j].Params == nil {
+									r.Plan.Steps[j].Params = make(map[string]any)
+								}
+								for k, v := range oc.composedParams {
+									r.Plan.Steps[j].Params[k] = v
+								}
+							}
+						}
 					}
 				}
 				switch {
@@ -956,36 +1003,38 @@ func (e *Engine) executeRun(parentCtx context.Context, wsID, runID string) {
 }
 
 func (e *Engine) runSingleStep(ctx context.Context, run *store.RunRecord, stepIdx int, step store.PlanStep) struct {
-	idx       int
-	newState  string
-	summary   string
-	output    string
-	evidence  []store.EvidenceRef
-	actionID  string
-	approval  *ApprovalTicketView
-	takeover  *TakeoverTicketView
-	receipt   *store.ActionReceipt
-	artID     string
-	cost      float64
-	errCode   string
-	errMsg    string
-	ambiguous bool
+	idx            int
+	newState       string
+	summary        string
+	output         string
+	evidence       []store.EvidenceRef
+	actionID       string
+	approval       *ApprovalTicketView
+	takeover       *TakeoverTicketView
+	receipt        *store.ActionReceipt
+	artID          string
+	cost           float64
+	errCode        string
+	errMsg         string
+	ambiguous      bool
+	composedParams map[string]any
 } {
 	res := struct {
-		idx       int
-		newState  string
-		summary   string
-		output    string
-		evidence  []store.EvidenceRef
-		actionID  string
-		approval  *ApprovalTicketView
-		takeover  *TakeoverTicketView
-		receipt   *store.ActionReceipt
-		artID     string
-		cost      float64
-		errCode   string
-		errMsg    string
-		ambiguous bool
+		idx            int
+		newState       string
+		summary        string
+		output         string
+		evidence       []store.EvidenceRef
+		actionID       string
+		approval       *ApprovalTicketView
+		takeover       *TakeoverTicketView
+		receipt        *store.ActionReceipt
+		artID          string
+		cost           float64
+		errCode        string
+		errMsg         string
+		ambiguous      bool
+		composedParams map[string]any
 	}{idx: stepIdx, actionID: nonEmptyStrRT(step.ActionID, fmt.Sprintf("act_%s_%s", run.ID, step.StepID))}
 
 	// Enforce specialist Agent role allowlist & enabled status (AGT-06, TEAM-03)
@@ -1036,6 +1085,18 @@ func (e *Engine) runSingleStep(ctx context.Context, run *store.RunRecord, stepId
 	if step.Params != nil {
 		if to, ok := step.Params["to"].(string); ok && to != "" {
 			target = to
+		} else if toArr, ok := step.Params["to"].([]string); ok && len(toArr) > 0 && toArr[0] != "" {
+			target = strings.Join(toArr, ", ")
+		} else if toAny, ok := step.Params["to"].([]any); ok && len(toAny) > 0 {
+			var ts []string
+			for _, item := range toAny {
+				if s, okS := item.(string); okS && strings.TrimSpace(s) != "" {
+					ts = append(ts, strings.TrimSpace(s))
+				}
+			}
+			if len(ts) > 0 {
+				target = strings.Join(ts, ", ")
+			}
 		} else if u, ok := step.Params["url"].(string); ok && u != "" {
 			target = u
 		}
@@ -1194,6 +1255,7 @@ func (e *Engine) runSingleStep(ctx context.Context, run *store.RunRecord, stepId
 	res.output = outText
 	res.evidence = toolOut.Evidence
 	res.cost = toolOut.ActualCost
+	res.composedParams = toolOut.ComposedParams
 	if toolOut.ProviderRefID != "" {
 		res.receipt = &store.ActionReceipt{
 			ActionID:      res.actionID,
@@ -1359,8 +1421,15 @@ func (e *Engine) ControlRun(ctx context.Context, workspaceID, runID, action stri
 
 	case "cancel":
 		e.cancelInFlightContext(runID)
+		if cur.PendingApprovalID != "" {
+			if ap, gErr := e.policy.GetApproval(workspaceID, cur.PendingApprovalID); gErr == nil && ap != nil && strings.EqualFold(ap.Status, "pending") {
+				_, _ = e.policy.DecideApproval(ctx, workspaceID, ap.ID, "reject", ap.ProposalHash, ap.Nonce, ap.Revision)
+			}
+		}
 		cancelled, err := e.store.MutateRunCAS(workspaceID, runID, expectedVersion, func(r *store.RunRecord) error {
 			r.State = store.RunStateCancelled
+			r.PendingApprovalID = ""
+			r.PendingTakeoverID = ""
 			r.ResultSummary = "已由用户取消，所有未执行步骤及子任务已终止"
 			return nil
 		})

@@ -34,7 +34,7 @@ import (
 )
 
 const EngineVersion = "7.0.0"
-const EngineBuildID = "v7.1.1-feishu-mail-verified"
+const EngineBuildID = "v7.1.2-feishu-send-verified"
 
 //go:embed assets/index.html
 var consoleHTML []byte

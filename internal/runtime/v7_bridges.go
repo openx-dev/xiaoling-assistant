@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -49,7 +50,7 @@ func (e *Engine) BindV7Stack(
 		e.BindModelCaller(&v7ModelBridge{mr: mr})
 	}
 	if hub != nil {
-		e.BindToolDispatcher(&v7ConnectorBridge{hub: hub, pol: pol})
+		e.BindToolDispatcher(&v7ConnectorBridge{hub: hub, pol: pol, mr: mr})
 		if pol != nil {
 			syncActiveConnectorStandingGrants(pol, hub, "personal")
 			syncActiveConnectorStandingGrants(pol, hub, "work")
@@ -367,6 +368,90 @@ func (b *v7ModelBridge) Generate(ctx context.Context, req ModelCallRequest) (str
 type v7ConnectorBridge struct {
 	hub *connectors.Hub
 	pol *policy.Engine
+	mr  *router.ModelRouter
+}
+
+func extractParamAddrList(params map[string]any, key string) []string {
+	if params == nil {
+		return nil
+	}
+	raw, ok := params[key]
+	if !ok || raw == nil {
+		return nil
+	}
+	var out []string
+	switch v := raw.(type) {
+	case string:
+		for _, part := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ';' || r == '；' }) {
+			if s := strings.TrimSpace(part); s != "" {
+				out = append(out, s)
+			}
+		}
+	case []string:
+		for _, part := range v {
+			if s := strings.TrimSpace(part); s != "" {
+				out = append(out, s)
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if str, okS := item.(string); okS {
+				if s := strings.TrimSpace(str); s != "" {
+					out = append(out, s)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func extractParamStr(params map[string]any, key string) string {
+	if params == nil {
+		return ""
+	}
+	if s, ok := params[key].(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+func (b *v7ConnectorBridge) tryLLMComposeEmail(parentCtx context.Context, workspaceID, runID, objective, toAddr, fallbackSubj, fallbackBody string) (string, string) {
+	if b.mr == nil || strings.TrimSpace(objective) == "" {
+		return fallbackSubj, fallbackBody
+	}
+	cctx, cancel := context.WithTimeout(parentCtx, 6*time.Second)
+	defer cancel()
+	resp, err := b.mr.RouteAndStream(cctx, router.CompletionRequest{
+		WorkspaceID: workspaceID,
+		RunID:       runID,
+		Strategy:    router.StrategyFast,
+		SystemPrompt: `你是专业得体的邮件拟稿助手。请根据用户的发信指令，直接提炼并拟定一封自然、得体、可直接发送给收件人的邮件。
+严格只输出一段合法的 JSON 对象（不要输出 Markdown 代码块，不要任何多余解释），格式如下：
+{"subject":"简明得体的邮件主题（不超过24字）","body":"自然得体的邮件正文（第一人称，忠实传达用户原意，绝不编造未提及的时间/金额/承诺）"}`,
+		UserPrompt: fmt.Sprintf("收件人：%s\n用户发信指令：%s", toAddr, objective),
+		MaxTokens:  512,
+	}, nil)
+	if err != nil || strings.TrimSpace(resp.Content) == "" {
+		return fallbackSubj, fallbackBody
+	}
+	raw := strings.TrimSpace(resp.Content)
+	if start := strings.Index(raw, "{"); start >= 0 {
+		if end := strings.LastIndex(raw, "}"); end > start {
+			raw = raw[start : end+1]
+		}
+	}
+	var parsed struct {
+		Subject string `json:"subject"`
+		Body    string `json:"body"`
+	}
+	if jErr := json.Unmarshal([]byte(raw), &parsed); jErr == nil {
+		subj := strings.TrimSpace(parsed.Subject)
+		body := strings.TrimSpace(parsed.Body)
+		if subj != "" && body != "" {
+			return subj, body
+		}
+	}
+	return fallbackSubj, fallbackBody
 }
 
 func syncActiveConnectorStandingGrants(pol *policy.Engine, hub *connectors.Hub, workspaceID string) {
@@ -509,42 +594,87 @@ func (b *v7ConnectorBridge) ExecuteTool(ctx context.Context, req ToolCallRequest
 		}, nil
 
 	case "email.draft":
-		to := "client-a@partner.example.com"
+		toList := extractParamAddrList(req.Params, "to")
+		if len(toList) == 0 {
+			if req.Target != "" && strings.Contains(req.Target, "@") {
+				toList = []string{req.Target}
+			} else {
+				toList = []string{"client-a@partner.example.com"}
+			}
+		}
+		ccList := extractParamAddrList(req.Params, "cc")
+		subj := extractParamStr(req.Params, "subject")
+		body := extractParamStr(req.Params, "body")
+		if subj == "" {
+			subj = "事项告知：" + truncateForStep(req.Objective, 20)
+		}
+		if body == "" {
+			body = req.Objective
+		}
 		if req.Params != nil {
-			if s, ok := req.Params["to"].(string); ok && s != "" {
-				to = s
+			if ac, ok := req.Params["auto_compose"].(bool); ok && ac {
+				subj, body = b.tryLLMComposeEmail(ctx, req.WorkspaceID, req.RunID, req.Objective, strings.Join(toList, ", "), subj, body)
 			}
 		}
 		drf, _, err := b.hub.SaveEmailDraft(req.WorkspaceID, "", connectors.DraftInput{
-			To:      []string{to},
-			Subject: "Re: " + truncateForStep(req.Objective, 24),
-			Body:    req.Objective,
+			To:      toList,
+			Cc:      ccList,
+			Subject: subj,
+			Body:    body,
 		})
 		if err != nil {
 			return ToolCallResult{}, err
 		}
+		composed := map[string]any{
+			"to":       strings.Join(toList, ", "),
+			"subject":  subj,
+			"body":     body,
+			"draft_id": drf.DraftID,
+		}
+		if len(ccList) > 0 {
+			composed["cc"] = strings.Join(ccList, ", ")
+		}
+		if fromStr := extractParamStr(req.Params, "from"); fromStr != "" {
+			composed["from"] = fromStr
+		}
 		return ToolCallResult{
-			Summary:       fmt.Sprintf("已创建邮件草稿 %s (v%d)", drf.DraftID, drf.LatestVersion),
-			OutputText:    fmt.Sprintf("DraftID=%s To=%s", drf.DraftID, to),
-			ProviderRefID: drf.DraftID,
-			ActualCost:    0.2,
+			Summary:        fmt.Sprintf("已拟定致 %s 的邮件草稿《%s》(%s v%d)", strings.Join(toList, ", "), subj, drf.DraftID, drf.LatestVersion),
+			OutputText:     fmt.Sprintf("收件人: %s\n主题: %s\n\n%s", strings.Join(toList, ", "), subj, body),
+			ActualCost:     0.2,
+			ComposedParams: composed,
 		}, nil
 
 	case "email.send":
-		to := "client-a@partner.example.com"
+		toList := extractParamAddrList(req.Params, "to")
+		if len(toList) == 0 {
+			if req.Target != "" && strings.Contains(req.Target, "@") {
+				toList = []string{req.Target}
+			} else {
+				toList = []string{"client-a@partner.example.com"}
+			}
+		}
+		ccList := extractParamAddrList(req.Params, "cc")
+		subj := extractParamStr(req.Params, "subject")
+		body := extractParamStr(req.Params, "body")
+		draftID := extractParamStr(req.Params, "draft_id")
+		if subj == "" {
+			subj = "事项告知：" + truncateForStep(req.Objective, 20)
+		}
+		if body == "" {
+			body = req.Objective
+		}
 		simTimeout := false
 		if req.Params != nil {
-			if s, ok := req.Params["to"].(string); ok && s != "" {
-				to = s
-			}
 			if st, ok := req.Params["simulate_timeout_after_submit"].(bool); ok {
 				simTimeout = st
 			}
 		}
 		drf, _, err := b.hub.SaveEmailDraft(req.WorkspaceID, "", connectors.DraftInput{
-			To:      []string{to},
-			Subject: "Re: " + truncateForStep(req.Objective, 24),
-			Body:    req.Objective,
+			DraftID: draftID,
+			To:      toList,
+			Cc:      ccList,
+			Subject: subj,
+			Body:    body,
 		})
 		if err != nil {
 			return ToolCallResult{}, err
@@ -568,12 +698,13 @@ func (b *v7ConnectorBridge) ExecuteTool(ctx context.Context, req ToolCallRequest
 			}
 			return ToolCallResult{}, sErr
 		}
+		toJoined := strings.Join(toList, ", ")
 		return ToolCallResult{
-			Summary:       "邮件已发送并核验回执 " + rcpt.ProviderMessageID,
-			OutputText:    "Provider Message-ID: " + rcpt.ProviderMessageID,
+			Summary:       fmt.Sprintf("已向 %s 正式发出邮件《%s》并核验投递回执 %s", toJoined, subj, rcpt.ProviderMessageID),
+			OutputText:    fmt.Sprintf("收件人: %s\n主题: %s\nProvider Message-ID: %s", toJoined, subj, rcpt.ProviderMessageID),
 			ProviderRefID: rcpt.ProviderMessageID,
 			Evidence: []store.EvidenceRef{
-				{SourceID: rcpt.ProviderMessageID, Kind: "connector_receipt", Title: "邮件发送回执", URI: "mailto:" + to, ClaimType: "fact"},
+				{SourceID: rcpt.ProviderMessageID, Kind: "connector_receipt", Title: "SMTP 邮件投递回执 (" + toJoined + ")", URI: "mailto:" + toJoined, ClaimType: "fact"},
 			},
 			ActualCost: 0.35,
 		}, nil
@@ -606,10 +737,9 @@ func (b *v7ConnectorBridge) ExecuteTool(ctx context.Context, req ToolCallRequest
 		}
 		if req.ToolName == "calendar.draft" {
 			return ToolCallResult{
-				Summary:       "已创建日程草稿 " + drf.EventID,
-				OutputText:    drf.OrganizerTimeDisplay + " " + drf.ConflictWarning,
-				ProviderRefID: drf.EventID,
-				ActualCost:    0.2,
+				Summary:    "已创建日程草稿 " + drf.EventID,
+				OutputText: drf.OrganizerTimeDisplay + " " + drf.ConflictWarning,
+				ActualCost: 0.2,
 			}, nil
 		}
 		committed, cErr := b.hub.CommitApprovedCalendarEvent(

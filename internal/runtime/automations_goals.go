@@ -395,10 +395,20 @@ func (e *Engine) BuildTodayDashboard(ctx context.Context, workspaceID string) (*
 		activeJrn = j
 	}
 
+	var liveApprovals []ApprovalTicketView
+	for _, ap := range e.policy.ListApprovals(wsID, "pending") {
+		if ap.RunID != "" {
+			if rn, rErr := e.store.GetRun(wsID, ap.RunID); rErr == nil && rn != nil && rn.State.IsTerminal() {
+				continue
+			}
+		}
+		liveApprovals = append(liveApprovals, ap)
+	}
+
 	return &TodayDashboard{
 		WorkspaceID:      wsID,
 		EmergencyStopped: e.policy.IsEmergencyStopped(),
-		PendingApprovals: e.policy.ListApprovals(wsID, "pending"),
+		PendingApprovals: liveApprovals,
 		PendingTakeovers: e.tools.ListTakeovers(wsID, "waiting_user"),
 		Briefing:         brief,
 		ActiveRuns:       activeRuns,

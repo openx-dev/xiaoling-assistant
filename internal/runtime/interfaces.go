@@ -141,13 +141,14 @@ type ToolCallRequest struct {
 }
 
 type ToolCallResult struct {
-	Summary       string              `json:"summary"`
-	OutputText    string              `json:"output_text"`
-	ProviderRefID string              `json:"provider_ref_id,omitempty"` // message_id, event_id, etc.
-	Evidence      []store.EvidenceRef `json:"evidence,omitempty"`
-	ActualCost    float64             `json:"actual_cost"`
-	NeedsTakeover *TakeoverTicketView `json:"needs_takeover,omitempty"`
-	AmbiguousSend bool                `json:"ambiguous_send,omitempty"` // simulates or flags timeout after submit -> UNKNOWN!
+	Summary        string              `json:"summary"`
+	OutputText     string              `json:"output_text"`
+	ProviderRefID  string              `json:"provider_ref_id,omitempty"` // message_id, event_id, etc.
+	Evidence       []store.EvidenceRef `json:"evidence,omitempty"`
+	ActualCost     float64             `json:"actual_cost"`
+	NeedsTakeover  *TakeoverTicketView `json:"needs_takeover,omitempty"`
+	AmbiguousSend  bool                `json:"ambiguous_send,omitempty"` // simulates or flags timeout after submit -> UNKNOWN!
+	ComposedParams map[string]any      `json:"composed_params,omitempty"`
 }
 
 type ToolDispatcher interface {
